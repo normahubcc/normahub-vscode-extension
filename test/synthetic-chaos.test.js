@@ -448,6 +448,7 @@ test('Chaos 9: SidebarProvider guards disposed views, stale pushState races, fai
     let keyCallCount = 0;
     const diagReject = true;
     const abortSignals = [];
+    const copied = [];
 
     const provider = new NormaHubSidebarProvider({
         extensionUri: { fsPath: '/ext' },
@@ -489,6 +490,9 @@ test('Chaos 9: SidebarProvider guards disposed views, stale pushState races, fai
         openIdeGuide: async () => {},
         openDocs: () => {},
         openDashboard: () => {},
+        copyText: async (text) => {
+            copied.push(text);
+        },
     });
 
     viewObj = {
@@ -534,6 +538,11 @@ test('Chaos 9: SidebarProvider guards disposed views, stale pushState races, fai
     const latestState = posted.filter((m) => m.type === 'state').at(-1);
     assert.equal(latestState.payload.diagnostics.status, 'error');
     assert.match(latestState.payload.diagnostics.text, /diag exploded/);
+
+    // Copy action delegates safely via copyText dep and emits 'copied'
+    await receiveHandler({ type: 'copyText', text: 'https://api.normahub.cc/v1', targetId: 'setupOpenAiUrl' });
+    assert.deepEqual(copied, ['https://api.normahub.cc/v1']);
+    assert.ok(posted.some((m) => m.type === 'copied' && m.targetId === 'setupOpenAiUrl'));
 
     // Duplicate requestId aborts first stream cleanly and disposes on onDidDispose
     receiveHandler({ type: 'runPlayground', requestId: 'dup_1', prompt: 'first' });

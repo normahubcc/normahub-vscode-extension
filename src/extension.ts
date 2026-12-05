@@ -66,7 +66,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const updateStatusBar = (): void => {
         const { defaultModel } = getExtensionConfig();
-        statusBar.text = `$(sparkle) NormaHub: ${defaultModel}`;
+        statusBar.text = `$(terminal) NormaHub: ${defaultModel}`;
         statusBar.tooltip = 'Click to switch active NormaHub model';
         statusBar.show();
     };
@@ -314,6 +314,9 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         openDashboard: () => {
             void vscode.env.openExternal(vscode.Uri.parse(DASHBOARD_URL));
+        },
+        copyText: async (text) => {
+            await vscode.env.clipboard.writeText(text);
         },
     });
     activeSidebar = sidebarProvider;

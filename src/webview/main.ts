@@ -3,6 +3,9 @@ interface ModelSummary {
     displayName: string;
     vendor: string;
     protocol: string;
+    contextWindow?: number;
+    inputPricePerMillion?: number | null;
+    outputPricePerMillion?: number | null;
 }
 
 interface StateSnapshot {
@@ -23,6 +26,8 @@ interface PersistedUiState {
     activeTab?: string;
     draftPrompt?: string;
     playModel?: string;
+    vendorFilter?: string;
+    modelSearch?: string;
     turns?: Array<{ role: 'user' | 'assistant' | 'error'; model?: string; text: string; meta?: string }>;
 }
 
@@ -39,23 +44,37 @@ const vscodeApi = acquireVsCodeApi();
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.nh-tab'));
 const panels = Array.from(document.querySelectorAll<HTMLElement>('.nh-panel'));
 const diagBadge = document.getElementById('diagBadge') as HTMLSpanElement;
+const activeProtocolPill = document.getElementById('activeProtocolPill') as HTMLSpanElement | null;
 const keySourceVal = document.getElementById('keySourceVal') as HTMLElement;
 const maskedKeyVal = document.getElementById('maskedKeyVal') as HTMLElement;
 const baseUrlVal = document.getElementById('baseUrlVal') as HTMLElement;
 const catalogInfoVal = document.getElementById('catalogInfoVal') as HTMLElement;
 const apiKeyInput = document.getElementById('apiKeyInput') as HTMLInputElement;
+const toggleKeyVisBtn = document.getElementById('toggleKeyVisBtn') as HTMLButtonElement | null;
 const keyFeedback = document.getElementById('keyFeedback') as HTMLParagraphElement;
 const defaultModelSelect = document.getElementById('defaultModelSelect') as HTMLSelectElement;
 const playModelSelect = document.getElementById('playModelSelect') as HTMLSelectElement;
+const modelSearchInput = document.getElementById('modelSearchInput') as HTMLInputElement | null;
+const vendorChips = document.getElementById('vendorChips') as HTMLDivElement | null;
+const modelsList = document.getElementById('modelsList') as HTMLDivElement | null;
+const modelsCountPill = document.getElementById('modelsCountPill') as HTMLSpanElement | null;
+const setupOpenAiUrl = document.getElementById('setupOpenAiUrl') as HTMLElement | null;
+const setupAnthropicUrl = document.getElementById('setupAnthropicUrl') as HTMLElement | null;
+const setupModelVal = document.getElementById('setupModelVal') as HTMLElement | null;
 const chatLog = document.getElementById('chatLog') as HTMLDivElement;
 const promptInput = document.getElementById('promptInput') as HTMLTextAreaElement;
 const playMeta = document.getElementById('playMeta') as HTMLSpanElement;
 const sendBtn = document.getElementById('sendBtn') as HTMLButtonElement;
 const stopBtn = document.getElementById('stopBtn') as HTMLButtonElement;
 
-const VALID_TABS = new Set(['overview', 'playground', 'tools']);
+const VALID_TABS = new Set(['overview', 'models', 'playground', 'tools']);
 const VALID_DIAG_STATUS = new Set(['idle', 'ok', 'error', 'checking']);
 const MAX_PERSISTED_TURNS = 40;
+const STARTER_PROMPTS = [
+    'Review this diff for race conditions and missing error handling',
+    'Write concise TypeScript unit tests with node:test for edge cases',
+    'Compare /v1/responses vs /v1/chat/completions trade-offs',
+];
 
 type PersistedTurn = {
     role: 'user' | 'assistant' | 'error';
@@ -63,6 +82,9 @@ type PersistedTurn = {
     text: string;
     meta?: string;
 };
+
+let latestModels: ModelSummary[] = [];
+let latestDefaultModel = '';
 
 function trimPersistedTurns(turns: unknown): PersistedTurn[] {
     if (!Array.isArray(turns)) {
@@ -99,6 +121,8 @@ const uiState: PersistedUiState = {
             : 'overview',
     draftPrompt: typeof rawSavedState?.draftPrompt === 'string' ? rawSavedState.draftPrompt : '',
     playModel: typeof rawSavedState?.playModel === 'string' ? rawSavedState.playModel : undefined,
+    vendorFilter: typeof rawSavedState?.vendorFilter === 'string' ? rawSavedState.vendorFilter : 'All',
+    modelSearch: typeof rawSavedState?.modelSearch === 'string' ? rawSavedState.modelSearch : '',
     turns: trimPersistedTurns(rawSavedState?.turns),
 };
 let activeAssistantEl: HTMLDivElement | null = null;
@@ -122,11 +146,123 @@ function setActiveTab(tabName: string): void {
     saveUiState();
 }
 
+function formatProtocolLabel(protocol: string): string {
+    if (protocol === 'anthropic-messages') {
+        return '/v1/messages';
+    }
+    if (protocol === 'openai-responses') {
+        return '/v1/responses';
+    }
+    if (protocol === 'openai-chat') {
+        return '/v1/chat';
+    }
+    return protocol || '-';
+}
+
+function formatContext(ctx?: number): string {
+    if (typeof ctx !== 'number' || !Number.isFinite(ctx) || ctx <= 0) {
+        return '-';
+    }
+    if (ctx >= 1_000_000) {
+        return `${(ctx / 1_000_000).toFixed(ctx % 1_000_000 === 0 ? 0 : 1)}M ctx`;
+    }
+    return `${Math.round(ctx / 1000)}K ctx`;
+}
+
+function formatPrice(inp?: number | null, out?: number | null): string {
+    if (typeof inp !== 'number' && typeof out !== 'number') {
+        return 'live pricing';
+    }
+    const iStr = typeof inp === 'number' ? `$${inp.toFixed(inp < 1 ? 2 : 2)}` : '-';
+    const oStr = typeof out === 'number' ? `$${out.toFixed(out < 1 ? 2 : 2)}` : '-';
+    return `${iStr} / ${oStr} per 1M`;
+}
+
+function requestCopy(text: string, buttonEl?: HTMLButtonElement | null): void {
+    if (!text) {
+        return;
+    }
+    vscodeApi.postMessage({ type: 'copyText', text });
+    if (buttonEl) {
+        const original = buttonEl.textContent || 'Copy';
+        buttonEl.textContent = 'Copied';
+        setTimeout(() => {
+            buttonEl.textContent = original;
+        }, 1200);
+    }
+}
+
+/**
+ * Safely renders prose and ```lang ... ``` fenced code blocks via pure DOM nodes
+ * (never innerHTML) with per-block Copy buttons.
+ */
+function renderRichTextSafe(container: HTMLElement, text: string): void {
+    container.textContent = '';
+    const fenceRe = /```([A-Za-z0-9_-]*)\r?\n([\s\S]*?)```/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null = fenceRe.exec(text);
+
+    while (match !== null) {
+        if (match.index > lastIndex) {
+            const chunk = text.slice(lastIndex, match.index).replace(/\r?\n$/, '');
+            if (chunk) {
+                const prose = document.createElement('span');
+                prose.textContent = chunk;
+                container.appendChild(prose);
+            }
+        }
+        const lang = match[1] || 'text';
+        const codeText = match[2].replace(/\r?\n$/, '');
+
+        const block = document.createElement('div');
+        block.className = 'nh-code-block';
+
+        const head = document.createElement('div');
+        head.className = 'nh-code-head';
+        const langEl = document.createElement('span');
+        langEl.textContent = lang;
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'nh-icon-btn';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', () => requestCopy(codeText, copyBtn));
+        head.appendChild(langEl);
+        head.appendChild(copyBtn);
+
+        const pre = document.createElement('pre');
+        const codeEl = document.createElement('code');
+        codeEl.textContent = codeText;
+        pre.appendChild(codeEl);
+
+        block.appendChild(head);
+        block.appendChild(pre);
+        container.appendChild(block);
+
+        lastIndex = match.index + match[0].length;
+        match = fenceRe.exec(text);
+    }
+
+    if (lastIndex < text.length) {
+        const tailText = text.slice(lastIndex).replace(/^\r?\n/, '');
+        if (tailText) {
+            const tail = document.createElement('span');
+            tail.textContent = tailText;
+            container.appendChild(tail);
+        }
+    }
+}
+
 function appendTurnElement(
     role: 'user' | 'assistant' | 'error',
     text: string,
-    meta?: string
+    meta?: string,
+    richFormat = true
 ): { bodyEl: HTMLDivElement; metaEl: HTMLDivElement } {
+    const empty = chatLog.querySelector('.nh-empty-state');
+    if (empty) {
+        empty.remove();
+    }
+
     const wrap = document.createElement('div');
     wrap.className = `nh-turn nh-turn-${role}`;
 
@@ -136,7 +272,11 @@ function appendTurnElement(
 
     const bodyEl = document.createElement('div');
     bodyEl.className = 'nh-turn-body';
-    bodyEl.textContent = text;
+    if (richFormat && role === 'assistant' && text.includes('```')) {
+        renderRichTextSafe(bodyEl, text);
+    } else {
+        bodyEl.textContent = text;
+    }
 
     wrap.appendChild(metaEl);
     wrap.appendChild(bodyEl);
@@ -145,10 +285,49 @@ function appendTurnElement(
     return { bodyEl, metaEl };
 }
 
+function renderEmptyPlayground(): void {
+    const card = document.createElement('div');
+    card.className = 'nh-empty-state';
+
+    const title = document.createElement('div');
+    title.className = 'nh-empty-title';
+    title.textContent = 'Quick Gateway Check';
+
+    const sub = document.createElement('p');
+    sub.className = 'nh-empty-sub';
+    sub.textContent = 'Test streaming, latency, and /v1/messages routing directly from the sidebar.';
+
+    const chips = document.createElement('div');
+    chips.className = 'nh-prompt-chips';
+    for (const sample of STARTER_PROMPTS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nh-prompt-chip';
+        btn.textContent = sample;
+        btn.addEventListener('click', () => {
+            promptInput.value = sample;
+            uiState.draftPrompt = sample;
+            saveUiState();
+            promptInput.focus();
+        });
+        chips.appendChild(btn);
+    }
+
+    card.appendChild(title);
+    card.appendChild(sub);
+    card.appendChild(chips);
+    chatLog.appendChild(card);
+}
+
 function renderTurnsFromState(): void {
     chatLog.textContent = '';
-    for (const turn of uiState.turns ?? []) {
-        appendTurnElement(turn.role, turn.text, turn.meta ?? turn.model);
+    const turns = uiState.turns ?? [];
+    if (turns.length === 0) {
+        renderEmptyPlayground();
+        return;
+    }
+    for (const turn of turns) {
+        appendTurnElement(turn.role, turn.text, turn.meta ?? turn.model, true);
     }
 }
 
@@ -168,6 +347,121 @@ function populateSelect(select: HTMLSelectElement, models: ModelSummary[], selec
           : (models[0]?.id ?? '');
     if (target) {
         select.value = target;
+    }
+}
+
+function renderModelsCatalog(): void {
+    if (!modelsList || !vendorChips) {
+        return;
+    }
+    const knownVendors = ['All'];
+    const vendorSet = new Set<string>();
+    for (const m of latestModels) {
+        if (m.vendor) {
+            vendorSet.add(m.vendor);
+        }
+    }
+    for (const v of ['Anthropic', 'OpenAI', 'Google', 'DeepSeek', 'xAI']) {
+        if (vendorSet.has(v)) {
+            knownVendors.push(v);
+            vendorSet.delete(v);
+        }
+    }
+    if (vendorSet.size > 0) {
+        knownVendors.push('Other');
+    }
+
+    const activeVendor = knownVendors.includes(uiState.vendorFilter ?? 'All')
+        ? (uiState.vendorFilter ?? 'All')
+        : 'All';
+
+    vendorChips.textContent = '';
+    for (const v of knownVendors) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `nh-chip${activeVendor === v ? ' active' : ''}`;
+        btn.textContent = v;
+        btn.addEventListener('click', () => {
+            uiState.vendorFilter = v;
+            saveUiState();
+            renderModelsCatalog();
+        });
+        vendorChips.appendChild(btn);
+    }
+
+    const q = (uiState.modelSearch ?? '').trim().toLowerCase();
+    const filtered = latestModels.filter((m) => {
+        if (activeVendor === 'Other') {
+            if (['Anthropic', 'OpenAI', 'Google', 'DeepSeek', 'xAI'].includes(m.vendor)) {
+                return false;
+            }
+        } else if (activeVendor !== 'All' && m.vendor !== activeVendor) {
+            return false;
+        }
+        if (!q) {
+            return true;
+        }
+        return (
+            m.id.toLowerCase().includes(q) ||
+            m.displayName.toLowerCase().includes(q) ||
+            m.vendor.toLowerCase().includes(q)
+        );
+    });
+
+    if (modelsCountPill) {
+        modelsCountPill.textContent = `${filtered.length}/${latestModels.length}`;
+    }
+
+    modelsList.textContent = '';
+    if (filtered.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'nh-hint';
+        empty.textContent = 'No models match this filter.';
+        modelsList.appendChild(empty);
+        return;
+    }
+
+    for (const m of filtered) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = `nh-model-row${m.id === latestDefaultModel ? ' is-default' : ''}`;
+
+        const top = document.createElement('div');
+        top.className = 'nh-model-top';
+
+        const idEl = document.createElement('span');
+        idEl.className = 'nh-model-id';
+        idEl.textContent = m.id;
+
+        const protoEl = document.createElement('span');
+        protoEl.className = 'nh-pill-mono';
+        protoEl.textContent = formatProtocolLabel(m.protocol);
+
+        top.appendChild(idEl);
+        top.appendChild(protoEl);
+
+        const sub = document.createElement('div');
+        sub.className = 'nh-model-sub';
+
+        const left = document.createElement('span');
+        left.textContent = `${m.vendor} · ${formatContext(m.contextWindow)}`;
+
+        const right = document.createElement('span');
+        right.textContent = formatPrice(m.inputPricePerMillion, m.outputPricePerMillion);
+
+        sub.appendChild(left);
+        sub.appendChild(right);
+
+        row.appendChild(top);
+        row.appendChild(sub);
+        row.addEventListener('click', () => {
+            uiState.playModel = m.id;
+            playModelSelect.value = m.id;
+            saveUiState();
+            setActiveTab('playground');
+            promptInput.focus();
+        });
+        modelsList.appendChild(row);
     }
 }
 
@@ -191,6 +485,7 @@ function applyStateSnapshot(rawState: unknown): void {
                   Boolean(m && typeof m === 'object' && typeof m.id === 'string' && typeof m.displayName === 'string')
           )
         : [];
+    latestModels = models;
     const diagRec =
         state.diagnostics && typeof state.diagnostics === 'object'
             ? (state.diagnostics as { status?: unknown; text?: unknown })
@@ -203,15 +498,33 @@ function applyStateSnapshot(rawState: unknown): void {
 
     keySourceVal.textContent = sourceLabels[keySource];
     maskedKeyVal.textContent = typeof state.maskedKey === 'string' ? state.maskedKey : 'Not set';
-    baseUrlVal.textContent = typeof state.baseUrl === 'string' ? state.baseUrl : '';
+    const baseUrl = typeof state.baseUrl === 'string' ? state.baseUrl : '';
+    baseUrlVal.textContent = baseUrl;
+    if (setupOpenAiUrl && baseUrl && !baseUrl.startsWith('Invalid')) {
+        setupOpenAiUrl.textContent = baseUrl;
+    }
+    if (setupAnthropicUrl && baseUrl && !baseUrl.startsWith('Invalid')) {
+        setupAnthropicUrl.textContent = baseUrl.replace(/\/v1$/, '');
+    }
     catalogInfoVal.textContent = `${models.length} models (${typeof state.catalogSource === 'string' ? state.catalogSource : 'unknown'})`;
 
     diagBadge.textContent = diagText;
     diagBadge.className = `nh-badge nh-badge-${diagStatus}`;
 
     const defaultModel = typeof state.defaultModel === 'string' ? state.defaultModel : '';
+    latestDefaultModel = defaultModel;
+    if (setupModelVal) {
+        setupModelVal.textContent = defaultModel || '-';
+    }
     populateSelect(defaultModelSelect, models, defaultModel);
     populateSelect(playModelSelect, models, uiState.playModel || defaultModel);
+
+    const activeObj = models.find((m) => m.id === (defaultModelSelect.value || defaultModel));
+    if (activeProtocolPill) {
+        activeProtocolPill.textContent = activeObj ? formatProtocolLabel(activeObj.protocol) : '-';
+    }
+
+    renderModelsCatalog();
 }
 
 for (const btn of tabs) {
@@ -222,14 +535,44 @@ for (const btn of tabs) {
     });
 }
 
+toggleKeyVisBtn?.addEventListener('click', () => {
+    const show = apiKeyInput.type === 'password';
+    apiKeyInput.type = show ? 'text' : 'password';
+    toggleKeyVisBtn.textContent = show ? 'Hide' : 'Show';
+});
+
+document.getElementById('copyEndpointBtn')?.addEventListener('click', (e) => {
+    requestCopy(baseUrlVal.textContent || '', e.currentTarget as HTMLButtonElement);
+});
+
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('.nh-copy-static'))) {
+    btn.addEventListener('click', () => {
+        const targetId = btn.dataset.copyTarget;
+        const targetEl = targetId ? document.getElementById(targetId) : null;
+        if (targetEl?.textContent) {
+            requestCopy(targetEl.textContent, btn);
+        }
+    });
+}
+
+modelSearchInput?.addEventListener('input', () => {
+    uiState.modelSearch = modelSearchInput.value;
+    saveUiState();
+    renderModelsCatalog();
+});
+
 document.getElementById('saveKeyBtn')?.addEventListener('click', () => {
     const key = apiKeyInput.value.trim();
     if (!key) {
-        keyFeedback.textContent = 'Enter an API key first. Use "Clear Key" to remove a stored key.';
+        keyFeedback.textContent = 'Enter an API key first. Use "Clear" to remove a stored key.';
         return;
     }
     keyFeedback.textContent = '';
     apiKeyInput.value = '';
+    apiKeyInput.type = 'password';
+    if (toggleKeyVisBtn) {
+        toggleKeyVisBtn.textContent = 'Show';
+    }
     vscodeApi.postMessage({ type: 'saveKey', key });
 });
 
@@ -251,6 +594,13 @@ playModelSelect.addEventListener('change', () => {
 promptInput.addEventListener('input', () => {
     uiState.draftPrompt = promptInput.value;
     saveUiState();
+});
+
+promptInput.addEventListener('keydown', (event: KeyboardEvent) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        sendBtn.click();
+    }
 });
 
 document.getElementById('pingBtn')?.addEventListener('click', () => {
@@ -295,13 +645,13 @@ sendBtn.addEventListener('click', () => {
         .map((t) => ({ role: t.role, content: t.text }));
 
     uiState.turns = trimPersistedTurns([...(uiState.turns ?? []), { role: 'user', text: prompt, meta: 'You' }]);
-    appendTurnElement('user', prompt, 'You');
+    appendTurnElement('user', prompt, 'You', false);
 
     promptInput.value = '';
     uiState.draftPrompt = '';
     saveUiState();
 
-    const created = appendTurnElement('assistant', '...', model);
+    const created = appendTurnElement('assistant', '...', model, false);
     activeAssistantEl = created.bodyEl;
     activeAssistantEl.textContent = '';
     activeAssistantMetaEl = created.metaEl;
@@ -343,7 +693,7 @@ document.getElementById('clearChatBtn')?.addEventListener('click', () => {
 });
 
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
-    const msg = event.data as Record<string, any>;
+    const msg = event.data as Record<string, unknown>;
     if (!msg || typeof msg !== 'object') {
         return;
     }
@@ -365,7 +715,10 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
         const text = activeAssistantEl?.textContent ?? '';
         const meta = String(msg.meta ?? '');
         if (activeAssistantMetaEl && meta) {
-            activeAssistantMetaEl.textContent = turnModel ? `${turnModel} • ${meta}` : meta;
+            activeAssistantMetaEl.textContent = turnModel ? `${turnModel} · ${meta}` : meta;
+        }
+        if (activeAssistantEl && text.includes('```')) {
+            renderRichTextSafe(activeAssistantEl, text);
         }
         playMeta.textContent = meta;
         if (text) {
@@ -413,8 +766,10 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     }
 });
 
-// Restore previous tab/draft/history across tab switches and request initial state.
 setActiveTab(uiState.activeTab ?? 'overview');
 promptInput.value = uiState.draftPrompt ?? '';
+if (modelSearchInput && uiState.modelSearch) {
+    modelSearchInput.value = uiState.modelSearch;
+}
 renderTurnsFromState();
 vscodeApi.postMessage({ type: 'ready' });

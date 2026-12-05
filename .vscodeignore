@@ -4,9 +4,11 @@
 src/**
 test/**
 .test-dist/**
+docs/**
 dist/*.map
 tsconfig*.json
 biome.json
+.markdownlint.json
 .gitignore
 node_modules/**
 *.vsix

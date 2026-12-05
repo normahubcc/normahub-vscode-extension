@@ -15,7 +15,7 @@
     "url": "https://github.com/normahubcc/normahub-vscode-extension"
   },
   "galleryBanner": {
-    "color": "#0f172a",
+    "color": "#0a0a0a",
     "theme": "dark"
   },
   "engines": {

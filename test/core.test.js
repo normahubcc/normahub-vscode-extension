@@ -156,6 +156,9 @@ test('buildWebviewShellHtml enforces strict CSP and has zero user-controlled int
     assert.match(html, /script-src 'nonce-abc123nonce'/);
     assert.ok(!html.includes('onerror='));
     assert.ok(!html.includes('https://api.normahub.cc'));
+    for (const reqId of ['panel-overview', 'panel-models', 'panel-playground', 'panel-tools', 'modelSearchInput', 'copyEndpointBtn']) {
+        assert.ok(html.includes(`id="${reqId}"`), `Missing expected DOM id ${reqId}`);
+    }
 });
 
 test('buildIntegrationFiles generates verified 2026 configs without plaintext secrets or bogus rules files', () => {

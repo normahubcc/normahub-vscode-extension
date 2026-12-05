@@ -1,5 +1,10 @@
 :root {
-  --nh-pad: 10px;
+  --nh-pad: 12px;
+  --nh-radius: 6px;
+  --nh-accent: #7b48e8;
+  --nh-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.24));
+  --nh-surface: var(--vscode-sideBarSectionHeader-background, var(--vscode-editor-background));
+  --nh-muted: var(--vscode-descriptionForeground);
 }
 
 * {
@@ -10,13 +15,15 @@ body {
   margin: 0;
   padding: 0;
   color: var(--vscode-foreground);
+  background: var(--vscode-sideBar-background, transparent);
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
+  line-height: 1.4;
 }
 
 .nh-header {
-  padding: var(--nh-pad);
-  border-bottom: 1px solid var(--vscode-panel-border);
+  padding: 10px var(--nh-pad);
+  border-bottom: 1px solid var(--nh-border);
 }
 
 .nh-title-row {
@@ -26,59 +33,104 @@ body {
   gap: 8px;
 }
 
+.nh-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nh-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--nh-accent);
+  color: var(--vscode-foreground);
+  flex-shrink: 0;
+}
+
 .nh-title {
+  font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .nh-subtitle {
-  margin: 4px 0 0;
   font-size: 11px;
-  color: var(--vscode-descriptionForeground);
+  color: var(--nh-muted);
 }
 
 .nh-badge {
-  font-size: 11px;
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--vscode-panel-border);
+  border: 1px solid var(--nh-border);
+  white-space: nowrap;
+}
+
+.nh-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .nh-badge-idle {
-  color: var(--vscode-descriptionForeground);
+  color: var(--nh-muted);
 }
 
 .nh-badge-checking {
-  color: var(--vscode-editorWarning-foreground);
+  color: var(--vscode-editorWarning-foreground, #d97706);
+  border-color: var(--vscode-editorWarning-foreground, #d97706);
 }
 
 .nh-badge-ok {
-  color: var(--vscode-testing-iconPassed);
-  border-color: var(--vscode-testing-iconPassed);
+  color: var(--vscode-testing-iconPassed, #22c55e);
+  border-color: var(--vscode-testing-iconPassed, #22c55e);
 }
 
 .nh-badge-error {
-  color: var(--vscode-errorForeground);
-  border-color: var(--vscode-errorForeground);
+  color: var(--vscode-errorForeground, #ef4444);
+  border-color: var(--vscode-errorForeground, #ef4444);
 }
 
 .nh-tabs {
   display: flex;
-  border-bottom: 1px solid var(--vscode-panel-border);
+  border-bottom: 1px solid var(--nh-border);
+  padding: 0 4px;
 }
 
 .nh-tab {
   flex: 1;
   background: transparent;
-  color: var(--vscode-descriptionForeground);
+  color: var(--nh-muted);
   border: none;
-  padding: 7px 6px;
+  border-bottom: 2px solid transparent;
+  padding: 8px 4px;
   cursor: pointer;
-  font-size: 12px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: color 0.12s ease;
+}
+
+.nh-tab:hover {
+  color: var(--vscode-foreground);
 }
 
 .nh-tab.active {
   color: var(--vscode-foreground);
-  border-bottom: 2px solid var(--vscode-focusBorder);
+  border-bottom-color: var(--nh-accent);
   font-weight: 600;
 }
 
@@ -95,11 +147,42 @@ body {
 }
 
 .nh-card {
-  background: var(--vscode-sideBarSectionHeader-background);
-  border: 1px solid var(--vscode-panel-border);
-  border-radius: 6px;
-  padding: 9px;
+  background: var(--nh-surface);
+  border: 1px solid var(--nh-border);
+  border-radius: var(--nh-radius);
+  padding: 10px;
   margin-bottom: 10px;
+}
+
+.nh-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.nh-section-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--vscode-foreground);
+}
+
+.nh-pill-mono {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--nh-border);
+  color: var(--nh-muted);
+}
+
+.nh-kv-list {
+  display: flex;
+  flex-direction: column;
 }
 
 .nh-kv {
@@ -107,19 +190,59 @@ body {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin-bottom: 5px;
-  font-size: 12px;
+  padding: 5px 0;
+  border-top: 1px solid var(--nh-border);
+  font-size: 11.5px;
+}
+
+.nh-kv:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.nh-kv:last-child {
+  padding-bottom: 0;
 }
 
 .nh-kv code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 11px;
   word-break: break-all;
 }
 
+.nh-kv-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .nh-label {
-  display: block;
   font-size: 11px;
-  color: var(--vscode-descriptionForeground);
-  margin-bottom: 4px;
+  color: var(--nh-muted);
+  white-space: nowrap;
+}
+
+.nh-input-group {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.nh-input-group input {
+  margin-bottom: 0;
+  flex: 1;
+}
+
+.nh-input-addon {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  border: 1px solid var(--nh-border);
+  border-radius: 4px;
+  padding: 0 9px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 input,
@@ -128,12 +251,20 @@ textarea {
   width: 100%;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
-  border: 1px solid var(--vscode-input-border);
+  border: 1px solid var(--vscode-input-border, var(--nh-border));
   border-radius: 4px;
-  padding: 6px;
+  padding: 6px 8px;
   font-family: inherit;
   font-size: 12px;
   margin-bottom: 7px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--nh-accent));
+  outline-offset: 1px;
 }
 
 .nh-row {
@@ -142,82 +273,288 @@ textarea {
   margin-bottom: 6px;
 }
 
+.nh-row:last-child {
+  margin-bottom: 0;
+}
+
 .nh-row-between {
   justify-content: space-between;
   align-items: center;
+}
+
+.nh-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.nh-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .nh-btn {
   flex: 1;
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
-  border: none;
+  border: 1px solid var(--nh-border);
   border-radius: 4px;
   padding: 6px 10px;
   cursor: pointer;
-  font-size: 12px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.nh-btn:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-secondaryBackground));
 }
 
 .nh-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: default;
 }
 
 .nh-btn-primary {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
+  border-color: transparent;
+}
+
+.nh-btn-primary:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
 }
 
 .nh-btn-danger {
-  border: 1px solid var(--vscode-errorForeground);
-  color: var(--vscode-errorForeground);
+  border: 1px solid var(--vscode-errorForeground, #ef4444);
+  color: var(--vscode-errorForeground, #ef4444);
   background: transparent;
 }
 
+.nh-icon-btn {
+  background: transparent;
+  color: var(--nh-muted);
+  border: 1px solid var(--nh-border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nh-icon-btn:hover {
+  color: var(--vscode-foreground);
+  border-color: var(--nh-accent);
+}
+
 .nh-hint {
-  margin: 4px 0 6px;
+  margin: 6px 0 0;
   font-size: 11px;
-  color: var(--vscode-descriptionForeground);
+  color: var(--nh-muted);
+}
+
+.nh-hint-spaced {
+  margin: 0 0 9px;
+}
+
+.nh-hint:empty {
+  display: none;
+}
+
+.nh-hint-inline {
+  font-size: 11px;
+  color: var(--nh-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .nh-h3 {
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
-.nh-chat-log {
-  max-height: 260px;
-  overflow-y: auto;
-  margin-bottom: 8px;
+/* Models catalog tab */
+.nh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nh-chip {
+  background: transparent;
+  color: var(--nh-muted);
+  border: 1px solid var(--nh-border);
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.nh-chip.active {
+  color: var(--vscode-foreground);
+  border-color: var(--nh-accent);
+  background: rgba(123, 72, 232, 0.14);
+}
+
+.nh-models-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
+.nh-model-row {
+  text-align: left;
+  width: 100%;
+  background: var(--nh-surface);
+  color: var(--vscode-foreground);
+  border: 1px solid var(--nh-border);
+  border-radius: var(--nh-radius);
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nh-model-row:hover {
+  border-color: var(--nh-accent);
+}
+
+.nh-model-row.is-default {
+  border-left: 3px solid var(--nh-accent);
+}
+
+.nh-model-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.nh-model-id {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.nh-model-sub {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--nh-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Playground */
+.nh-chat-log {
+  min-height: 150px;
+  max-height: 290px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nh-empty-state {
+  border: 1px dashed var(--nh-border);
+  border-radius: var(--nh-radius);
+  padding: 12px;
+  text-align: left;
+}
+
+.nh-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.nh-empty-sub {
+  font-size: 11px;
+  color: var(--nh-muted);
+  margin: 0 0 8px;
+}
+
+.nh-prompt-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nh-prompt-chip {
+  text-align: left;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+  border: 1px solid var(--nh-border);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.nh-prompt-chip:hover {
+  border-color: var(--nh-accent);
+}
+
 .nh-turn {
-  border: 1px solid var(--vscode-panel-border);
+  border: 1px solid var(--nh-border);
   border-radius: 5px;
-  padding: 6px 8px;
+  padding: 7px 9px;
   background: var(--vscode-editor-background);
 }
 
 .nh-turn-user {
-  border-left: 3px solid var(--vscode-focusBorder);
+  border-left: 3px solid var(--nh-accent);
 }
 
 .nh-turn-error {
-  border-color: var(--vscode-errorForeground);
-  color: var(--vscode-errorForeground);
+  border-color: var(--vscode-errorForeground, #ef4444);
+  color: var(--vscode-errorForeground, #ef4444);
 }
 
 .nh-turn-meta {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
   font-size: 10px;
-  color: var(--vscode-descriptionForeground);
-  margin-bottom: 3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--nh-muted);
+  margin-bottom: 4px;
 }
 
 .nh-turn-body {
+  font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 12px;
+}
+
+.nh-code-block {
+  margin: 6px 0;
+  border: 1px solid var(--nh-border);
+  border-radius: 5px;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+  overflow: hidden;
+}
+
+.nh-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--nh-border);
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 10px;
+  color: var(--nh-muted);
+}
+
+.nh-code-block pre {
+  margin: 0;
+  padding: 8px;
+  overflow-x: auto;
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 11px;
+  white-space: pre;
 }

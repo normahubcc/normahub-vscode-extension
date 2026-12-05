@@ -25,6 +25,7 @@ export interface SidebarDeps {
     openIdeGuide: () => Promise<void>;
     openDocs: () => void;
     openDashboard: () => void;
+    copyText?: (text: string) => Promise<void>;
 }
 
 export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
@@ -108,6 +109,9 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
                     displayName: m.displayName,
                     vendor: m.vendor,
                     protocol: m.protocol,
+                    contextWindow: m.contextWindow,
+                    inputPricePerMillion: m.inputPricePerMillion,
+                    outputPricePerMillion: m.outputPricePerMillion,
                 })),
                 diagnostics: this.diagnosticsState,
             },
@@ -230,6 +234,19 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
                 case 'openIdeGuide':
                     await this.deps.openIdeGuide();
                     break;
+
+                case 'copyText': {
+                    const text = typeof msg.text === 'string' ? msg.text : '';
+                    const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
+                    if (text) {
+                        const writeClip =
+                            this.deps.copyText ??
+                            ((v: string) => Promise.resolve(vscode.env.clipboard.writeText(v)));
+                        await writeClip(text);
+                        await this.view?.webview.postMessage({ type: 'copied', targetId });
+                    }
+                    break;
+                }
 
                 case 'runPlayground':
                     await this.handlePlayground(msg);
