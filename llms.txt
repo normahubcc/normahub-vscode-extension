@@ -4,5 +4,5 @@
 
 ## Overview
 - Source: https://github.com/normahubcc/normahub-vscode-extension
-- Marketplace VSIX: normahub-ai-gateway-1.1.0.vsix
+- Marketplace VSIX: normahub-ai-gateway-1.1.1.vsix
 - Features: SecretStorage secure keychain, streaming AI Playground, TTFT latency telemetry, automated .cursorrules & .windsurfrules generator

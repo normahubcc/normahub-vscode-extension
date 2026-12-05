@@ -2,7 +2,7 @@
   "name": "normahub-ai-gateway",
   "displayName": "NormaHub AI Gateway",
   "description": "Прямое подключение к моделям OpenAI, Claude и DeepSeek из РФ без VPN. Управление моделями, авто-конфигурация проектов и баланс.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "normahub",
   "license": "MIT",
   "icon": "icon.png",
@@ -36,9 +36,10 @@
   "main": "./dist/extension.js",
   "scripts": {
     "vscode:prepublish": "npm run build",
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ --noEmit",
     "watch": "tsc -watch -p ./",
     "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "test": "tsc -p tsconfig.test.json && node --test",
     "package": "python3 build_vsix.py"
   },
   "contributes": {

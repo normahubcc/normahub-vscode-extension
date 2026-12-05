@@ -79,6 +79,8 @@ def build_vsix():
         ("icon.png", "extension/icon.png"),
         ("media/normahub-icon.svg", "extension/media/normahub-icon.svg")
     ]
+    if os.path.exists(os.path.join(BASE_DIR, "CHANGELOG.md")):
+        files_to_pack.append(("CHANGELOG.md", "extension/CHANGELOG.md"))
 
     # Verify all files exist
     for src, _ in files_to_pack:

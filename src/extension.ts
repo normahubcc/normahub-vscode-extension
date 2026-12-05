@@ -2,6 +2,18 @@ import * as vscode from 'vscode';
 import * as https from 'https';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+    DEFAULT_BASE_URL,
+    DEFAULT_FAST_MODEL,
+    DEFAULT_MODEL,
+    buildChatCompletionsUrl,
+    buildModelsUrl,
+    maskApiKey,
+    resolveApiKey
+} from './lib/config';
+import { classifyPing, extractCompletionText, isSuccessStatus, parseHttpError } from './lib/http';
+import { createSseParser } from './lib/sse';
+import { buildProjectFiles } from './lib/scaffold';
 
 const SECRET_KEY_NAME = 'normahub.apiKey';
 let statusBarItem: vscode.StatusBarItem;
@@ -36,18 +48,14 @@ export function activate(context: vscode.ExtensionContext) {
 
 function updateStatusBar() {
     const config = vscode.workspace.getConfiguration('normahub');
-    const model = config.get<string>('defaultModel', 'claude-sonnet-5-5');
+    const model = config.get<string>('defaultModel', DEFAULT_MODEL);
     const shortName = model.replace('claude-', '').replace('-flash', '');
     statusBarItem.text = `$(hubot) NormaHub: ${shortName}`;
 }
 
 async function getApiKey(context: vscode.ExtensionContext): Promise<string> {
     const secretKey = await context.secrets.get(SECRET_KEY_NAME);
-    if (secretKey && secretKey.trim()) {
-        return secretKey.trim();
-    }
-    const envKey = process.env.NORMAHUB_API_KEY || process.env.OPENAI_API_KEY;
-    return envKey ? envKey.trim() : '';
+    return resolveApiKey({ secret: secretKey, env: process.env });
 }
 
 async function switchModelPrompt() {
@@ -79,88 +87,65 @@ async function configureProjectFiles(context: vscode.ExtensionContext): Promise<
 
     const rootPath = folders[0].uri.fsPath;
     const config = vscode.workspace.getConfiguration('normahub');
-    const apiKey = (await getApiKey(context)) || 'nr_hub_YOUR_API_KEY';
-    const baseUrl = config.get<string>('baseUrl', 'https://api.normahub.cc/v1');
-    const model = config.get<string>('defaultModel', 'claude-sonnet-5-5');
-    const fastModel = config.get<string>('fastModel', 'deepseek-v4.1-flash');
+    const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
+    const model = config.get<string>('defaultModel', DEFAULT_MODEL);
+    const fastModel = config.get<string>('fastModel', DEFAULT_FAST_MODEL);
+
+    const files = buildProjectFiles({ baseUrl, model, fastModel });
 
     const createdFiles: string[] = [];
-
-    // 1. .cursorrules
-    const cursorRules = `# NormaHub AI Gateway Configuration\n# Direct connection in CIS/Russia without VPN\n\nOPENAI_BASE_URL="${baseUrl}"\nOPENAI_API_KEY="${apiKey}"\n\n[Preferences]\npreferred_coding_model = "${model}"\nfast_autocomplete_model = "${fastModel}"\n`;
-    fs.writeFileSync(path.join(rootPath, '.cursorrules'), cursorRules, 'utf-8');
-    createdFiles.push('.cursorrules');
-
-    // 2. Cursor 0.42+ .cursor/rules/normahub.mdc
-    const cursorRulesDir = path.join(rootPath, '.cursor', 'rules');
-    if (!fs.existsSync(cursorRulesDir)) {
-        fs.mkdirSync(cursorRulesDir, { recursive: true });
+    for (const file of files) {
+        const target = path.join(rootPath, file.path);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, file.content, 'utf-8');
+        createdFiles.push(file.path);
     }
-    const cursorMdc = `---\ndescription: NormaHub direct gateway routing\nglobs: *\n---\n\nAlways use standard OpenAI-compatible endpoints with Base URL: ${baseUrl}\nPreferred models:\n- Primary: ${model}\n- Fast Autocomplete: ${fastModel}\n`;
-    fs.writeFileSync(path.join(cursorRulesDir, 'normahub.mdc'), cursorMdc, 'utf-8');
-    createdFiles.push('.cursor/rules/normahub.mdc');
 
-    // 3. .aider.conf.yml
-    const aiderRules = `openai-api-base: ${baseUrl}\nopenai-api-key: ${apiKey}\nmodel: openai/${model}\neditor-model: openai/${fastModel}\nstream: true\ncache-prompts: true\n`;
-    fs.writeFileSync(path.join(rootPath, '.aider.conf.yml'), aiderRules, 'utf-8');
-    createdFiles.push('.aider.conf.yml');
-
-    // 4. .windsurfrules
-    const windsurfRules = `# NormaHub AI Configuration for Windsurf Cascade\nBase URL: ${baseUrl}\nModel: ${model}\nFast Model: ${fastModel}\n`;
-    fs.writeFileSync(path.join(rootPath, '.windsurfrules'), windsurfRules, 'utf-8');
-    createdFiles.push('.windsurfrules');
-
-    // 5. .clinerules & cline_custom_modes.json
-    const clineRules = `# Cline Rules\nProvider: OpenAI-compatible\nBase URL: ${baseUrl}\nModel: ${model}\n`;
-    fs.writeFileSync(path.join(rootPath, '.clinerules'), clineRules, 'utf-8');
-    createdFiles.push('.clinerules');
-
-    const clineModes = {
-        customModes: [
-            {
-                slug: "normahub-architect",
-                name: "NormaHub Architect",
-                roleDefinition: `Senior Architect powered by ${model} via ${baseUrl}`,
-                groups: ["read", "edit", "command"]
-            }
-        ]
-    };
-    fs.writeFileSync(path.join(rootPath, 'cline_custom_modes.json'), JSON.stringify(clineModes, null, 2), 'utf-8');
-    createdFiles.push('cline_custom_modes.json');
-
-    // 6. .env.normahub.example
-    const envRules = `# Прямой доступ к флагманским моделям без VPN: https://normahub.cc\nOPENAI_BASE_URL="${baseUrl}"\nOPENAI_API_KEY="${apiKey}"\nDEFAULT_MODEL="${model}"\nFAST_MODEL="${fastModel}"\n`;
-    fs.writeFileSync(path.join(rootPath, '.env.normahub.example'), envRules, 'utf-8');
-    createdFiles.push('.env.normahub.example');
-
-    vscode.window.showInformationMessage(`Создано ${createdFiles.length} конфигурационных файлов для Cursor, Windsurf, Aider, Cline.`);
+    vscode.window.showInformationMessage(
+        `Создано ${createdFiles.length} конфигурационных файлов. API-ключ в файлы не записан: вставьте его вручную в поля OPENAI_API_KEY / openai-api-key.`
+    );
     return createdFiles;
 }
 
 function testGatewayPing(callback?: (ms: number, err?: string) => void) {
+    const config = vscode.workspace.getConfiguration('normahub');
+    const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
+    const url = buildModelsUrl(baseUrl);
     const start = Date.now();
-    const req = https.get('https://api.normahub.cc/v1/models', (res) => {
-        const latency = Date.now() - start;
-        if (callback) {
-            callback(latency);
-        } else {
-            vscode.window.showInformationMessage(`Шлюз NormaHub доступен. Пинг: ${latency} мс (Прямой канал РФ, без VPN).`);
+    let settled = false;
+
+    const finish = (outcome: ReturnType<typeof classifyPing>) => {
+        if (settled) {
+            return;
         }
+        settled = true;
+        if (callback) {
+            if (outcome.ok) {
+                callback(outcome.latencyMs);
+            } else {
+                callback(-1, outcome.error || outcome.message);
+            }
+        } else if (outcome.ok) {
+            vscode.window.showInformationMessage(outcome.message);
+        } else {
+            vscode.window.showErrorMessage(outcome.message);
+        }
+    };
+
+    const req = https.get(url, (res) => {
+        const latency = Date.now() - start;
+        res.resume();
+        // A non-2xx response is NOT a successful ping anymore.
+        finish(classifyPing({ latencyMs: latency, statusCode: res.statusCode }));
     });
 
     req.on('error', (err) => {
-        if (callback) {
-            callback(-1, err.message);
-        } else {
-            vscode.window.showErrorMessage(`Ошибка проверки связи со шлюзом: ${err.message}`);
-        }
+        finish(classifyPing({ error: err.message }));
     });
 
     req.setTimeout(5000, () => {
         req.destroy();
-        if (callback) {
-            callback(-1, 'Таймаут соединения (5с)');
-        }
+        finish(classifyPing({ error: 'Таймаут соединения (5с)' }));
     });
 }
 
@@ -184,8 +169,8 @@ async function handleCodeAction(context: vscode.ExtensionContext, mode: 'explain
     }
 
     const config = vscode.workspace.getConfiguration('normahub');
-    const baseUrl = config.get<string>('baseUrl', 'https://api.normahub.cc/v1');
-    const model = config.get<string>('defaultModel', 'claude-sonnet-5-5');
+    const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
+    const model = config.get<string>('defaultModel', DEFAULT_MODEL);
 
     const prompt = mode === 'explain'
         ? `Проведи инженерный разбор следующего фрагмента кода. Укажи назначение, потенциальные риски, граничные условия и способы оптимизации:\n\n\`\`\`\n${selection}\n\`\`\``
@@ -214,7 +199,7 @@ async function handleCodeAction(context: vscode.ExtensionContext, mode: 'explain
 
 function callNormaHubCompletion(baseUrl: string, apiKey: string, model: string, prompt: string): Promise<string> {
     return new Promise((resolve, reject) => {
-        const url = new URL(`${baseUrl}/chat/completions`);
+        const url = new URL(buildChatCompletionsUrl(baseUrl));
         const body = JSON.stringify({
             model: model,
             messages: [{ role: 'user', content: prompt }],
@@ -236,16 +221,15 @@ function callNormaHubCompletion(baseUrl: string, apiKey: string, model: string, 
                 let data = '';
                 res.on('data', (chunk) => { data += chunk; });
                 res.on('end', () => {
-                    if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+                    if (isSuccessStatus(res.statusCode)) {
                         try {
                             const parsed = JSON.parse(data);
-                            const text = parsed.choices?.[0]?.message?.content || 'Ответ пуст';
-                            resolve(text);
+                            resolve(extractCompletionText(parsed));
                         } catch (e: any) {
                             reject(new Error(`Ошибка парсинга ответа: ${e.message}`));
                         }
                     } else {
-                        reject(new Error(`HTTP ${res.statusCode}: ${data}`));
+                        reject(new Error(parseHttpError(res.statusCode || 0, data)));
                     }
                 });
             }
@@ -335,15 +319,15 @@ class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
         }
 
         const config = vscode.workspace.getConfiguration('normahub');
-        const baseUrl = config.get<string>('baseUrl', 'https://api.normahub.cc/v1');
+        const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
 
         const startTime = Date.now();
         let firstTokenTime = 0;
 
         try {
-            const url = new URL(`${baseUrl}/chat/completions`);
+            const url = new URL(buildChatCompletionsUrl(baseUrl));
             const body = JSON.stringify({
-                model: model || 'deepseek-v4.1-flash',
+                model: model || DEFAULT_FAST_MODEL,
                 messages: [{ role: 'user', content: prompt }],
                 stream: true
             });
@@ -360,37 +344,30 @@ class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
                     timeout: 25000
                 },
                 (res) => {
-                    if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+                    if (!isSuccessStatus(res.statusCode)) {
                         let errBody = '';
                         res.on('data', d => { errBody += d; });
                         res.on('end', () => {
-                            this._view?.webview.postMessage({ type: 'playgroundError', error: `HTTP ${res.statusCode}: ${errBody}` });
+                            this._view?.webview.postMessage({ type: 'playgroundError', error: parseHttpError(res.statusCode || 0, errBody) });
                         });
                         return;
                     }
 
-                    res.on('data', (chunk: Buffer) => {
+                    const parser = createSseParser((text) => {
                         if (!firstTokenTime) {
                             firstTokenTime = Date.now() - startTime;
                             this._view?.webview.postMessage({ type: 'playgroundTtft', ttft: firstTokenTime });
                         }
-
-                        const lines = chunk.toString().split('\n');
-                        for (const line of lines) {
-                            const trimmed = line.trim();
-                            if (trimmed.startsWith('data: ') && trimmed !== 'data: [DONE]') {
-                                try {
-                                    const parsed = JSON.parse(trimmed.slice(6));
-                                    const delta = parsed.choices?.[0]?.delta?.content;
-                                    if (delta) {
-                                        this._view?.webview.postMessage({ type: 'playgroundChunk', text: delta });
-                                    }
-                                } catch (_) {}
-                            }
-                        }
+                        this._view?.webview.postMessage({ type: 'playgroundChunk', text });
                     });
 
+                    // Decode as UTF-8 across chunks so multi-byte characters split
+                    // between TCP packets are not corrupted.
+                    res.setEncoding('utf8');
+                    res.on('data', (chunk: string) => parser.push(chunk));
+
                     res.on('end', () => {
+                        parser.flush();
                         const totalTime = Date.now() - startTime;
                         this._view?.webview.postMessage({ type: 'playgroundDone', totalTime, ttft: firstTokenTime || totalTime });
                     });
@@ -410,8 +387,9 @@ class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
 
     private _getHtmlForWebview(apiKey: string): string {
         const config = vscode.workspace.getConfiguration('normahub');
-        const currentModel = config.get<string>('defaultModel', 'claude-sonnet-5-5');
-        const maskedKey = apiKey ? `${apiKey.slice(0, 8)}...${apiKey.slice(-4)}` : 'Ключ не задан';
+        const currentModel = config.get<string>('defaultModel', DEFAULT_MODEL);
+        const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
+        const maskedKey = maskApiKey(apiKey);
 
         return `<!DOCTYPE html>
 <html lang="ru">
@@ -626,7 +604,7 @@ class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
             <button class="secondary" id="pingBtn">Замерить сетевой отклик</button>
             <div class="metric-row" style="margin-top: 6px;">
                 <span>Эндпоинт:</span>
-                <code>api.normahub.cc/v1</code>
+                <code>${baseUrl}</code>
             </div>
             <div class="metric-row">
                 <span>Задержка:</span>

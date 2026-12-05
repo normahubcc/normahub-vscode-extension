@@ -14,5 +14,5 @@
 - Built-in Streaming AI Playground: Measures Time To First Token (TTFT) and real-time generation speed.
 
 ## VSIX Artifact
-- Filename: `normahub-ai-gateway-1.1.0.vsix`
-- Installation: `cursor --install-extension normahub-ai-gateway-1.1.0.vsix`
+- Filename: `normahub-ai-gateway-1.1.1.vsix`
+- Installation: `cursor --install-extension normahub-ai-gateway-1.1.1.vsix`
