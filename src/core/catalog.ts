@@ -259,6 +259,20 @@ function parsePositivePrice(raw: unknown): number | null {
     return parsed;
 }
 
+function parsePositiveInt(raw: unknown, fallback: number): number {
+    if (typeof raw === 'boolean' || raw === null || raw === undefined) {
+        return fallback;
+    }
+    if (typeof raw === 'string' && !raw.trim()) {
+        return fallback;
+    }
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) {
+        return fallback;
+    }
+    return Math.floor(num);
+}
+
 function inferVendor(id: string, providerDisplayName: unknown, ownedBy: unknown): string {
     if (typeof providerDisplayName === 'string' && providerDisplayName.trim()) {
         return providerDisplayName.trim();
@@ -313,13 +327,14 @@ export function normalizeCatalogPayload(payload: unknown): NormaHubModel[] {
           : [];
 
     const out: NormaHubModel[] = [];
+    const seenIds = new Set<string>();
     for (const entry of rawList) {
         if (!entry || typeof entry !== 'object') {
             continue;
         }
         const raw = entry as RawCatalogModel;
         const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-        if (!id) {
+        if (!id || seenIds.has(id)) {
             continue;
         }
         const endpoints = Array.isArray(raw.endpoints)
@@ -335,10 +350,14 @@ export function normalizeCatalogPayload(payload: unknown): NormaHubModel[] {
         const supportsMessages = endpoints.includes('/v1/messages');
         const supportsChatCompletions = endpoints.includes('/v1/chat/completions');
         const supportsResponses = endpoints.includes('/v1/responses');
+        if (!supportsMessages && !supportsChatCompletions && !supportsResponses) {
+            continue;
+        }
+        seenIds.add(id);
 
         // Route strictly by endpoints[]: e.g. claude-opus-5-5 exposes only /v1/messages.
         let protocol: ModelProtocol = 'openai-chat';
-        if (supportsMessages && !supportsChatCompletions) {
+        if (supportsMessages && !supportsChatCompletions && !supportsResponses) {
             protocol = 'anthropic-messages';
         } else if (supportsResponses) {
             protocol = 'openai-responses';
@@ -352,14 +371,8 @@ export function normalizeCatalogPayload(payload: unknown): NormaHubModel[] {
             typeof raw.display_name === 'string' && raw.display_name.trim()
                 ? raw.display_name.trim()
                 : id;
-        const contextWindow =
-            typeof raw.context_window === 'number' && raw.context_window > 0
-                ? raw.context_window
-                : 128_000;
-        const rawMaxOut =
-            typeof raw.max_output_tokens === 'number' && raw.max_output_tokens > 0
-                ? raw.max_output_tokens
-                : 64_000;
+        const contextWindow = parsePositiveInt(raw.context_window, 128_000);
+        const rawMaxOut = parsePositiveInt(raw.max_output_tokens, 64_000);
         const maxOutputTokens = Math.min(rawMaxOut, contextWindow);
 
         const caps = raw.capabilities && typeof raw.capabilities === 'object' ? raw.capabilities : {};
@@ -390,13 +403,18 @@ export function normalizeCatalogPayload(payload: unknown): NormaHubModel[] {
 
 export class CatalogService {
     private static readonly TTL_MS = 15 * 60 * 1000;
-    private cache: { origin: string; models: NormaHubModel[]; fetchedAt: number } | null = null;
-    private inflight: Promise<CatalogLoadResult> | null = null;
+    private static readonly FAILURE_COOLDOWN_MS = 60 * 1000;
+    private cache: { key: string; models: NormaHubModel[]; fetchedAt: number } | null = null;
+    private readonly inflight = new Map<string, Promise<CatalogLoadResult>>();
+    private readonly cooldownUntil = new Map<string, number>();
+    private cacheGeneration = 0;
 
     constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
     clearCache(): void {
+        this.cacheGeneration++;
         this.cache = null;
+        this.cooldownUntil.clear();
     }
 
     findCachedModel(modelId: string): NormaHubModel | undefined {
@@ -404,13 +422,22 @@ export class CatalogService {
         return list.find((m) => m.id === modelId) ?? FALLBACK_MODELS.find((m) => m.id === modelId);
     }
 
-    async load(origin = DEFAULT_ORIGIN, forceRefresh = false): Promise<CatalogLoadResult> {
-        const cleanOrigin = origin.replace(/\/+$/, '');
+    private resolveCatalogEndpoint(originOrUrl: string): { cacheKey: string; url: string } {
+        const clean = originOrUrl.trim().replace(/\/+$/, '') || DEFAULT_ORIGIN;
+        if (clean.endsWith('/api/v1/public/models')) {
+            return { cacheKey: clean, url: clean };
+        }
+        const url = `${clean}/api/v1/public/models`;
+        return { cacheKey: url, url };
+    }
+
+    async load(originOrUrl = DEFAULT_ORIGIN, forceRefresh = false): Promise<CatalogLoadResult> {
+        const { cacheKey, url } = this.resolveCatalogEndpoint(originOrUrl);
         const now = Date.now();
         if (
             !forceRefresh &&
             this.cache &&
-            this.cache.origin === cleanOrigin &&
+            this.cache.key === cacheKey &&
             now - this.cache.fetchedAt < CatalogService.TTL_MS
         ) {
             return {
@@ -420,18 +447,44 @@ export class CatalogService {
             };
         }
 
-        if (this.inflight) {
-            return this.inflight;
+        const coolUntil = this.cooldownUntil.get(cacheKey) ?? 0;
+        if (!forceRefresh && coolUntil > now) {
+            if (this.cache && this.cache.key === cacheKey) {
+                return {
+                    models: this.cache.models,
+                    source: 'cache',
+                    fetchedAt: this.cache.fetchedAt,
+                    warning: 'Using cached catalog (upstream cooldown active)',
+                };
+            }
+            return {
+                models: [...FALLBACK_MODELS],
+                source: 'fallback',
+                fetchedAt: now,
+                warning: 'Using offline fallback catalog (upstream cooldown active)',
+            };
         }
 
-        this.inflight = this.fetchFresh(cleanOrigin).finally(() => {
-            this.inflight = null;
+        const existing = this.inflight.get(cacheKey);
+        if (existing) {
+            return existing;
+        }
+
+        const generation = this.cacheGeneration;
+        const promise = this.fetchFresh(cacheKey, url, generation).finally(() => {
+            if (this.inflight.get(cacheKey) === promise) {
+                this.inflight.delete(cacheKey);
+            }
         });
-        return this.inflight;
+        this.inflight.set(cacheKey, promise);
+        return promise;
     }
 
-    private async fetchFresh(origin: string): Promise<CatalogLoadResult> {
-        const url = `${origin}/api/v1/public/models`;
+    private async fetchFresh(
+        cacheKey: string,
+        url: string,
+        generation: number
+    ): Promise<CatalogLoadResult> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 10_000);
         try {
@@ -441,6 +494,7 @@ export class CatalogService {
                 signal: controller.signal,
             });
             if (!resp.ok) {
+                await resp.body?.cancel().catch(() => undefined);
                 throw new Error(`HTTP ${resp.status}`);
             }
             const data: unknown = await resp.json();
@@ -449,11 +503,17 @@ export class CatalogService {
                 throw new Error('Catalog returned zero text models');
             }
             const fetchedAt = Date.now();
-            this.cache = { origin, models: normalized, fetchedAt };
+            if (this.cacheGeneration === generation) {
+                this.cache = { key: cacheKey, models: normalized, fetchedAt };
+                this.cooldownUntil.delete(cacheKey);
+            }
             return { models: normalized, source: 'live', fetchedAt };
         } catch (err) {
             const warning = err instanceof Error ? err.message : String(err);
-            if (this.cache && this.cache.origin === origin) {
+            if (this.cacheGeneration === generation) {
+                this.cooldownUntil.set(cacheKey, Date.now() + CatalogService.FAILURE_COOLDOWN_MS);
+            }
+            if (this.cache && this.cache.key === cacheKey) {
                 return {
                     models: this.cache.models,
                     source: 'cache',

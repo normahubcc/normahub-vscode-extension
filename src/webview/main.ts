@@ -53,26 +53,71 @@ const playMeta = document.getElementById('playMeta') as HTMLSpanElement;
 const sendBtn = document.getElementById('sendBtn') as HTMLButtonElement;
 const stopBtn = document.getElementById('stopBtn') as HTMLButtonElement;
 
-const uiState: PersistedUiState = vscodeApi.getState() ?? {
-    activeTab: 'overview',
-    draftPrompt: '',
-    turns: [],
+const VALID_TABS = new Set(['overview', 'playground', 'tools']);
+const VALID_DIAG_STATUS = new Set(['idle', 'ok', 'error', 'checking']);
+const MAX_PERSISTED_TURNS = 40;
+
+type PersistedTurn = {
+    role: 'user' | 'assistant' | 'error';
+    model?: string;
+    text: string;
+    meta?: string;
+};
+
+function trimPersistedTurns(turns: unknown): PersistedTurn[] {
+    if (!Array.isArray(turns)) {
+        return [];
+    }
+    const clean: PersistedTurn[] = [];
+    for (const item of turns) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const rec = item as Record<string, unknown>;
+        const role =
+            rec.role === 'user' || rec.role === 'assistant' || rec.role === 'error'
+                ? rec.role
+                : null;
+        if (!role || typeof rec.text !== 'string') {
+            continue;
+        }
+        clean.push({
+            role,
+            text: rec.text,
+            model: typeof rec.model === 'string' ? rec.model : undefined,
+            meta: typeof rec.meta === 'string' ? rec.meta : undefined,
+        });
+    }
+    return clean.slice(-MAX_PERSISTED_TURNS);
+}
+
+const rawSavedState = vscodeApi.getState();
+const uiState: PersistedUiState = {
+    activeTab:
+        typeof rawSavedState?.activeTab === 'string' && VALID_TABS.has(rawSavedState.activeTab)
+            ? rawSavedState.activeTab
+            : 'overview',
+    draftPrompt: typeof rawSavedState?.draftPrompt === 'string' ? rawSavedState.draftPrompt : '',
+    playModel: typeof rawSavedState?.playModel === 'string' ? rawSavedState.playModel : undefined,
+    turns: trimPersistedTurns(rawSavedState?.turns),
 };
 let activeAssistantEl: HTMLDivElement | null = null;
 let activeAssistantMetaEl: HTMLDivElement | null = null;
 let activeStreamId: string | null = null;
+let activeStreamModel: string | null = null;
 
 function saveUiState(): void {
     vscodeApi.setState(uiState);
 }
 
 function setActiveTab(tabName: string): void {
-    uiState.activeTab = tabName;
+    const normalized = VALID_TABS.has(tabName) ? tabName : 'overview';
+    uiState.activeTab = normalized;
     for (const btn of tabs) {
-        btn.classList.toggle('active', btn.dataset.tab === tabName);
+        btn.classList.toggle('active', btn.dataset.tab === normalized);
     }
     for (const panel of panels) {
-        panel.classList.toggle('active', panel.id === `panel-${tabName}`);
+        panel.classList.toggle('active', panel.id === `panel-${normalized}`);
     }
     saveUiState();
 }
@@ -126,22 +171,47 @@ function populateSelect(select: HTMLSelectElement, models: ModelSummary[], selec
     }
 }
 
-function applyStateSnapshot(state: StateSnapshot): void {
+function applyStateSnapshot(rawState: unknown): void {
+    if (!rawState || typeof rawState !== 'object') {
+        return;
+    }
+    const state = rawState as Partial<StateSnapshot>;
     const sourceLabels: Record<StateSnapshot['keySource'], string> = {
         secretStorage: 'OS SecretStorage',
         env: 'Env NORMAHUB_API_KEY',
         none: 'Not set',
     };
-    keySourceVal.textContent = sourceLabels[state.keySource];
-    maskedKeyVal.textContent = state.maskedKey;
-    baseUrlVal.textContent = state.baseUrl;
-    catalogInfoVal.textContent = `${state.models.length} models (${state.catalogSource})`;
+    const keySource: StateSnapshot['keySource'] =
+        state.keySource === 'secretStorage' || state.keySource === 'env' || state.keySource === 'none'
+            ? state.keySource
+            : 'none';
+    const models = Array.isArray(state.models)
+        ? state.models.filter(
+              (m): m is ModelSummary =>
+                  Boolean(m && typeof m === 'object' && typeof m.id === 'string' && typeof m.displayName === 'string')
+          )
+        : [];
+    const diagRec =
+        state.diagnostics && typeof state.diagnostics === 'object'
+            ? (state.diagnostics as { status?: unknown; text?: unknown })
+            : {};
+    const diagStatus =
+        typeof diagRec.status === 'string' && VALID_DIAG_STATUS.has(diagRec.status)
+            ? (diagRec.status as StateSnapshot['diagnostics']['status'])
+            : 'idle';
+    const diagText = typeof diagRec.text === 'string' ? diagRec.text : 'Not checked';
 
-    diagBadge.textContent = state.diagnostics.text;
-    diagBadge.className = `nh-badge nh-badge-${state.diagnostics.status}`;
+    keySourceVal.textContent = sourceLabels[keySource];
+    maskedKeyVal.textContent = typeof state.maskedKey === 'string' ? state.maskedKey : 'Not set';
+    baseUrlVal.textContent = typeof state.baseUrl === 'string' ? state.baseUrl : '';
+    catalogInfoVal.textContent = `${models.length} models (${typeof state.catalogSource === 'string' ? state.catalogSource : 'unknown'})`;
 
-    populateSelect(defaultModelSelect, state.models, state.defaultModel);
-    populateSelect(playModelSelect, state.models, uiState.playModel || state.defaultModel);
+    diagBadge.textContent = diagText;
+    diagBadge.className = `nh-badge nh-badge-${diagStatus}`;
+
+    const defaultModel = typeof state.defaultModel === 'string' ? state.defaultModel : '';
+    populateSelect(defaultModelSelect, models, defaultModel);
+    populateSelect(playModelSelect, models, uiState.playModel || defaultModel);
 }
 
 for (const btn of tabs) {
@@ -217,13 +287,14 @@ sendBtn.addEventListener('click', () => {
     const model = playModelSelect.value || defaultModelSelect.value;
     const requestId = `req_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
     activeStreamId = requestId;
+    activeStreamModel = model;
 
     const history = (uiState.turns ?? [])
         .filter((t): t is { role: 'user' | 'assistant'; text: string } => t.role === 'user' || t.role === 'assistant')
         .slice(-10)
         .map((t) => ({ role: t.role, content: t.text }));
 
-    uiState.turns = [...(uiState.turns ?? []), { role: 'user', text: prompt, meta: 'You' }];
+    uiState.turns = trimPersistedTurns([...(uiState.turns ?? []), { role: 'user', text: prompt, meta: 'You' }]);
     appendTurnElement('user', prompt, 'You');
 
     promptInput.value = '';
@@ -256,6 +327,15 @@ stopBtn.addEventListener('click', () => {
 });
 
 document.getElementById('clearChatBtn')?.addEventListener('click', () => {
+    if (activeStreamId) {
+        vscodeApi.postMessage({ type: 'cancelPlayground', requestId: activeStreamId });
+        activeStreamId = null;
+        activeStreamModel = null;
+        activeAssistantEl = null;
+        activeAssistantMetaEl = null;
+        sendBtn.disabled = false;
+        stopBtn.disabled = true;
+    }
     uiState.turns = [];
     saveUiState();
     renderTurnsFromState();
@@ -268,7 +348,7 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
         return;
     }
     if (msg.type === 'state') {
-        applyStateSnapshot(msg.payload as StateSnapshot);
+        applyStateSnapshot(msg.payload);
         return;
     }
     if (msg.type === 'keyFeedback') {
@@ -281,24 +361,27 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
         return;
     }
     if (msg.type === 'playDone' && msg.requestId === activeStreamId) {
+        const turnModel = activeStreamModel ?? (playModelSelect.value || defaultModelSelect.value);
         const text = activeAssistantEl?.textContent ?? '';
         const meta = String(msg.meta ?? '');
         if (activeAssistantMetaEl && meta) {
-            activeAssistantMetaEl.textContent = `${playModelSelect.value} • ${meta}`;
+            activeAssistantMetaEl.textContent = turnModel ? `${turnModel} • ${meta}` : meta;
         }
         playMeta.textContent = meta;
         if (text) {
-            uiState.turns = [
+            uiState.turns = trimPersistedTurns([
                 ...(uiState.turns ?? []),
                 {
                     role: 'assistant',
+                    model: turnModel || undefined,
                     text,
-                    meta: activeAssistantMetaEl?.textContent ?? playModelSelect.value,
+                    meta: activeAssistantMetaEl?.textContent ?? turnModel,
                 },
-            ];
+            ]);
             saveUiState();
         }
         activeStreamId = null;
+        activeStreamModel = null;
         activeAssistantEl = null;
         activeAssistantMetaEl = null;
         sendBtn.disabled = false;
@@ -316,9 +399,13 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
             activeAssistantMetaEl.textContent = 'Error';
         }
         playMeta.textContent = 'Failed';
-        uiState.turns = [...(uiState.turns ?? []), { role: 'error', text: errMsg, meta: 'Error' }];
+        uiState.turns = trimPersistedTurns([
+            ...(uiState.turns ?? []),
+            { role: 'error', text: errMsg, meta: 'Error' },
+        ]);
         saveUiState();
         activeStreamId = null;
+        activeStreamModel = null;
         activeAssistantEl = null;
         activeAssistantMetaEl = null;
         sendBtn.disabled = false;

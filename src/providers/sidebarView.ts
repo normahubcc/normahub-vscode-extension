@@ -33,8 +33,10 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
     private view?: vscode.WebviewView;
     private msgSub?: vscode.Disposable;
     private disposeSub?: vscode.Disposable;
+    private stateSeq = 0;
+    private diagSeq = 0;
     private readonly activeStreams = new Map<string, AbortController>();
-    private diagnosticsState: { status: 'idle' | 'ok' | 'error'; text: string } = {
+    private diagnosticsState: { status: 'idle' | 'ok' | 'error' | 'checking'; text: string } = {
         status: 'idle',
         text: 'Not checked',
     };
@@ -69,6 +71,8 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
             void this.handleMessage(raw);
         });
         this.disposeSub = webviewView.onDidDispose(() => {
+            this.stateSeq++;
+            this.diagSeq++;
             this.cancelAllStreams();
             this.disposeViewSubscriptions();
             this.view = undefined;
@@ -76,16 +80,21 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
     }
 
     async pushState(forceCatalogRefresh = false): Promise<void> {
-        if (!this.view) {
+        const currentView = this.view;
+        if (!currentView) {
             return;
         }
+        const mySeq = ++this.stateSeq;
         const resolved = await this.deps.getApiKey();
         const validated = validateBaseUrl(this.deps.getBaseUrl());
-        const origin = validated.origin;
-        const catalog = await this.deps.catalogService.load(origin, forceCatalogRefresh);
+        const catalogTarget = validated.ok ? validated.catalogUrl : validated.origin;
+        const catalog = await this.deps.catalogService.load(catalogTarget, forceCatalogRefresh);
+        if (this.view !== currentView || mySeq !== this.stateSeq) {
+            return;
+        }
         const { defaultModel, fastModel } = this.deps.getModelsConfig();
 
-        await this.view.webview.postMessage({
+        await currentView.webview.postMessage({
             type: 'state',
             payload: {
                 baseUrl: validated.ok ? validated.url : `Invalid URL (${validated.error})`,
@@ -106,6 +115,7 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
     }
 
     setDiagnosticsResult(ok: boolean, text: string): void {
+        this.diagSeq++;
         this.diagnosticsState = { status: ok ? 'ok' : 'error', text };
         void this.pushState(false);
     }
@@ -136,86 +146,123 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
         const msg = raw as Record<string, unknown>;
         const type = typeof msg.type === 'string' ? msg.type : '';
 
-        switch (type) {
-            case 'ready':
-                await this.pushState(false);
-                break;
+        try {
+            switch (type) {
+                case 'ready':
+                    await this.pushState(false);
+                    break;
 
-            case 'saveKey': {
-                const key = typeof msg.key === 'string' ? msg.key.trim() : '';
-                const check = validateApiKey(key);
-                if (!check.ok) {
+                case 'saveKey': {
+                    const key = typeof msg.key === 'string' ? msg.key.trim() : '';
+                    const check = validateApiKey(key);
+                    if (!check.ok) {
+                        await this.view?.webview.postMessage({
+                            type: 'keyFeedback',
+                            message: check.error ?? 'Invalid API key',
+                        });
+                        return;
+                    }
+                    await this.deps.saveApiKey(key);
                     await this.view?.webview.postMessage({
                         type: 'keyFeedback',
-                        message: check.error ?? 'Invalid API key',
+                        message: 'API key saved securely in OS SecretStorage.',
                     });
-                    return;
-                }
-                await this.deps.saveApiKey(key);
-                await this.view?.webview.postMessage({
-                    type: 'keyFeedback',
-                    message: 'API key saved securely in OS SecretStorage.',
-                });
-                await this.pushState(false);
-                break;
-            }
-
-            case 'clearKey':
-                await this.deps.clearApiKey();
-                await this.view?.webview.postMessage({
-                    type: 'keyFeedback',
-                    message: 'Stored API key cleared from SecretStorage.',
-                });
-                await this.pushState(false);
-                break;
-
-            case 'setDefaultModel': {
-                const model = typeof msg.model === 'string' ? msg.model.trim() : '';
-                if (model) {
-                    await this.deps.setDefaultModel(model);
                     await this.pushState(false);
+                    break;
                 }
-                break;
-            }
 
-            case 'refreshCatalog':
-                await this.pushState(true);
-                break;
+                case 'clearKey':
+                    await this.deps.clearApiKey();
+                    await this.view?.webview.postMessage({
+                        type: 'keyFeedback',
+                        message: 'Stored API key cleared from SecretStorage.',
+                    });
+                    await this.pushState(false);
+                    break;
 
-            case 'runDiagnostics': {
-                const res = await this.deps.runDiagnostics();
-                this.diagnosticsState = { status: res.ok ? 'ok' : 'error', text: res.text };
-                await this.pushState(false);
-                break;
-            }
-
-            case 'openDocs':
-                this.deps.openDocs();
-                break;
-
-            case 'openDashboard':
-                this.deps.openDashboard();
-                break;
-
-            case 'configureTools':
-                await this.deps.openConfigureTools();
-                break;
-
-            case 'openIdeGuide':
-                await this.deps.openIdeGuide();
-                break;
-
-            case 'runPlayground':
-                await this.handlePlayground(msg);
-                break;
-
-            case 'cancelPlayground': {
-                const reqId = typeof msg.requestId === 'string' ? msg.requestId : '';
-                const ctrl = this.activeStreams.get(reqId);
-                if (ctrl) {
-                    ctrl.abort();
+                case 'setDefaultModel': {
+                    const model = typeof msg.model === 'string' ? msg.model.trim() : '';
+                    if (model) {
+                        await this.deps.setDefaultModel(model);
+                        await this.pushState(false);
+                    }
+                    break;
                 }
-                break;
+
+                case 'refreshCatalog':
+                    await this.pushState(true);
+                    break;
+
+                case 'runDiagnostics': {
+                    const myDiagSeq = ++this.diagSeq;
+                    this.diagnosticsState = { status: 'checking', text: 'Checking...' };
+                    await this.pushState(false);
+                    try {
+                        const res = await this.deps.runDiagnostics();
+                        if (myDiagSeq === this.diagSeq) {
+                            this.diagnosticsState = { status: res.ok ? 'ok' : 'error', text: res.text };
+                            await this.pushState(false);
+                        }
+                    } catch (err) {
+                        if (myDiagSeq === this.diagSeq) {
+                            this.diagnosticsState = {
+                                status: 'error',
+                                text: err instanceof Error ? err.message : 'Diagnostics failed',
+                            };
+                            await this.pushState(false);
+                        }
+                    }
+                    break;
+                }
+
+                case 'openDocs':
+                    this.deps.openDocs();
+                    break;
+
+                case 'openDashboard':
+                    this.deps.openDashboard();
+                    break;
+
+                case 'configureTools':
+                    await this.deps.openConfigureTools();
+                    break;
+
+                case 'openIdeGuide':
+                    await this.deps.openIdeGuide();
+                    break;
+
+                case 'runPlayground':
+                    await this.handlePlayground(msg);
+                    break;
+
+                case 'cancelPlayground': {
+                    const reqId = typeof msg.requestId === 'string' ? msg.requestId : '';
+                    const ctrl = this.activeStreams.get(reqId);
+                    if (ctrl) {
+                        ctrl.abort();
+                    }
+                    break;
+                }
+            }
+        } catch (err) {
+            const errMessage = err instanceof Error ? err.message : String(err);
+            if (type === 'runPlayground' && typeof msg.requestId === 'string' && msg.requestId) {
+                await this.view?.webview
+                    .postMessage({
+                        type: 'playError',
+                        requestId: msg.requestId,
+                        message: errMessage,
+                    })
+                    .then(undefined, () => undefined);
+                return;
+            }
+            if (type === 'saveKey' || type === 'clearKey') {
+                await this.view?.webview
+                    .postMessage({
+                        type: 'keyFeedback',
+                        message: `Action failed: ${errMessage}`,
+                    })
+                    .then(undefined, () => undefined);
             }
         }
     }
@@ -256,6 +303,11 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
         }
         history.push({ role: 'user', content: prompt });
 
+        const existingCtrl = this.activeStreams.get(requestId);
+        if (existingCtrl) {
+            existingCtrl.abort();
+            this.activeStreams.delete(requestId);
+        }
         const controller = new AbortController();
         this.activeStreams.set(requestId, controller);
 
@@ -280,7 +332,12 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
                 controller.signal
             );
 
-            const ttftLabel = res.ttftMs !== null ? `TTFT ${res.ttftMs}ms` : 'non-stream';
+            const ttftLabel =
+                res.ttftMs !== null
+                    ? `TTFT ${res.ttftMs}ms`
+                    : res.toolCalls.length > 0
+                      ? 'tool-calls'
+                      : 'non-stream';
             await this.view?.webview.postMessage({
                 type: 'playDone',
                 requestId,
@@ -299,7 +356,9 @@ export class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
                 message,
             });
         } finally {
-            this.activeStreams.delete(requestId);
+            if (this.activeStreams.get(requestId) === controller) {
+                this.activeStreams.delete(requestId);
+            }
         }
     }
 }

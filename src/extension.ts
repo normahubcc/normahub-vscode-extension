@@ -91,7 +91,7 @@ export function activate(context: vscode.ExtensionContext): void {
               ? 'Invalid Key (401)'
               : res.authStatus === 'balance_depleted'
                 ? 'Low Balance (402)'
-                : `Error (${res.healthHttp || 'net'})`;
+                : `Error (${res.authHttp ?? (res.healthHttp || 'net')})`;
         outputChannel.appendLine(`[Diagnostics] ${res.summary}`);
         return { ok: res.ok, text: badgeText };
     };
@@ -141,34 +141,131 @@ export function activate(context: vscode.ExtensionContext): void {
         for (const item of picked) {
             const parts = item.spec.relativePath.split('/');
             const fileUri = vscode.Uri.joinPath(targetFolder.uri, ...parts);
+            const dirUri =
+                parts.length > 1
+                    ? vscode.Uri.joinPath(targetFolder.uri, ...parts.slice(0, -1))
+                    : null;
+
+            if (dirUri) {
+                try {
+                    const dirStat = await vscode.workspace.fs.stat(dirUri);
+                    if ((dirStat.type & vscode.FileType.SymbolicLink) !== 0) {
+                        void vscode.window.showWarningMessage(
+                            `NormaHub: refusing to write inside symlinked directory for ${item.spec.relativePath}.`
+                        );
+                        continue;
+                    }
+                } catch {
+                    // Directory does not exist yet.
+                }
+            }
 
             let exists = false;
+            let isSymlink = false;
             try {
-                await vscode.workspace.fs.stat(fileUri);
+                const stat = await vscode.workspace.fs.stat(fileUri);
                 exists = true;
+                isSymlink = (stat.type & vscode.FileType.SymbolicLink) !== 0;
             } catch {
                 exists = false;
             }
 
-            if (exists) {
-                const choice = await vscode.window.showWarningMessage(
-                    `Overwrite existing ${item.spec.relativePath}?`,
-                    { modal: true },
-                    'Overwrite',
-                    'Skip'
+            if (isSymlink) {
+                void vscode.window.showWarningMessage(
+                    `NormaHub: refusing to overwrite symlink ${item.spec.relativePath}.`
                 );
-                if (choice !== 'Overwrite') {
-                    continue;
+                continue;
+            }
+
+            let contentToWrite = item.spec.content;
+            if (exists) {
+                if (item.spec.relativePath.endsWith('.json')) {
+                    let existingObj: Record<string, unknown> | null = null;
+                    let generatedObj: Record<string, unknown> | null = null;
+                    try {
+                        const rawBytes = await vscode.workspace.fs.readFile(fileUri);
+                        const parsedExisting: unknown = JSON.parse(
+                            Buffer.from(rawBytes).toString('utf8')
+                        );
+                        const parsedGenerated: unknown = JSON.parse(item.spec.content);
+                        if (
+                            parsedExisting &&
+                            typeof parsedExisting === 'object' &&
+                            !Array.isArray(parsedExisting) &&
+                            parsedGenerated &&
+                            typeof parsedGenerated === 'object' &&
+                            !Array.isArray(parsedGenerated)
+                        ) {
+                            existingObj = parsedExisting as Record<string, unknown>;
+                            generatedObj = parsedGenerated as Record<string, unknown>;
+                        }
+                    } catch {
+                        existingObj = null;
+                    }
+
+                    if (existingObj && generatedObj) {
+                        const choice = await vscode.window.showWarningMessage(
+                            `${item.spec.relativePath} already exists. Merge NormaHub settings cleanly?`,
+                            { modal: true },
+                            'Merge',
+                            'Overwrite',
+                            'Skip'
+                        );
+                        if (choice === 'Skip' || !choice) {
+                            continue;
+                        }
+                        if (choice === 'Merge') {
+                            const merged: Record<string, unknown> = { ...existingObj };
+                            for (const [k, v] of Object.entries(generatedObj)) {
+                                if (
+                                    k === 'env' &&
+                                    v &&
+                                    typeof v === 'object' &&
+                                    !Array.isArray(v) &&
+                                    existingObj.env &&
+                                    typeof existingObj.env === 'object' &&
+                                    !Array.isArray(existingObj.env)
+                                ) {
+                                    merged.env = {
+                                        ...(existingObj.env as Record<string, unknown>),
+                                        ...(v as Record<string, unknown>),
+                                    };
+                                } else {
+                                    merged[k] = v;
+                                }
+                            }
+                            contentToWrite = `${JSON.stringify(merged, null, 2)}\n`;
+                        }
+                    } else {
+                        const choice = await vscode.window.showWarningMessage(
+                            `Overwrite existing ${item.spec.relativePath}?`,
+                            { modal: true },
+                            'Overwrite',
+                            'Skip'
+                        );
+                        if (choice !== 'Overwrite') {
+                            continue;
+                        }
+                    }
+                } else {
+                    const choice = await vscode.window.showWarningMessage(
+                        `Overwrite existing ${item.spec.relativePath}?`,
+                        { modal: true },
+                        'Overwrite',
+                        'Skip'
+                    );
+                    if (choice !== 'Overwrite') {
+                        continue;
+                    }
                 }
             }
 
-            if (parts.length > 1) {
-                const dirUri = vscode.Uri.joinPath(targetFolder.uri, ...parts.slice(0, -1));
+            if (dirUri) {
                 await vscode.workspace.fs.createDirectory(dirUri);
             }
             await vscode.workspace.fs.writeFile(
                 fileUri,
-                Buffer.from(item.spec.content, 'utf8')
+                Buffer.from(contentToWrite, 'utf8')
             );
             written.push(item.spec.relativePath);
         }
@@ -276,10 +373,16 @@ export function activate(context: vscode.ExtensionContext): void {
                         {},
                         ctrl.signal
                     );
+                    if (ctrl.signal.aborted) {
+                        return;
+                    }
                     const doc = await vscode.workspace.openTextDocument({
                         content: res.text,
                         language: 'markdown',
                     });
+                    if (ctrl.signal.aborted) {
+                        return;
+                    }
                     await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
                 } catch (err) {
                     if (!ctrl.signal.aborted) {
@@ -299,10 +402,13 @@ export function activate(context: vscode.ExtensionContext): void {
         outputChannel,
         statusBar,
         lmProvider,
+        sidebarProvider,
         vscode.window.registerWebviewViewProvider(NormaHubSidebarProvider.viewType, sidebarProvider),
         vscode.workspace.onDidChangeConfiguration((ev) => {
             if (ev.affectsConfiguration('normahub')) {
-                catalogService.clearCache();
+                if (ev.affectsConfiguration('normahub.baseUrl')) {
+                    catalogService.clearCache();
+                }
                 updateStatusBar();
                 lmProvider.notifyModelsChanged();
                 void sidebarProvider.pushState(false);

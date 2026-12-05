@@ -22,6 +22,16 @@ export interface IntegrationInput {
     fastModel?: string;
 }
 
+const SAFE_MODEL_ID_RE = /^[A-Za-z0-9._/@-]+$/;
+
+function sanitizeModelId(raw: string | undefined, fallback: string): string {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed || !SAFE_MODEL_ID_RE.test(trimmed)) {
+        return fallback;
+    }
+    return trimmed;
+}
+
 /**
  * Generates verified configuration files for real external AI coding tools.
  * Never embeds plaintext API keys and never emits bogus rules files (.cursorrules/.windsurfrules).
@@ -30,8 +40,8 @@ export function buildIntegrationFiles(input: IntegrationInput): IntegrationFileS
     const validated = validateBaseUrl(input.baseUrl);
     const openAiUrl = validated.ok ? validated.url : DEFAULT_BASE_URL;
     const anthropicUrl = validated.ok ? validated.anthropicBaseUrl : 'https://api.normahub.cc';
-    const primary = (input.defaultModel ?? '').trim() || DEFAULT_MODEL;
-    const fast = (input.fastModel ?? '').trim() || DEFAULT_FAST_MODEL;
+    const primary = sanitizeModelId(input.defaultModel, DEFAULT_MODEL);
+    const fast = sanitizeModelId(input.fastModel, DEFAULT_FAST_MODEL);
 
     const continueSecret = `\${${'{'} secrets.NORMAHUB_API_KEY }}`;
     const continueYaml = [
@@ -138,8 +148,9 @@ export function buildIntegrationFiles(input: IntegrationInput): IntegrationFileS
 export function buildIdeGuideMarkdown(input: IntegrationInput): string {
     const validated = validateBaseUrl(input.baseUrl);
     const openAiUrl = validated.ok ? validated.url : DEFAULT_BASE_URL;
-    const primary = (input.defaultModel ?? '').trim() || DEFAULT_MODEL;
-    const fast = (input.fastModel ?? '').trim() || DEFAULT_FAST_MODEL;
+    const anthropicUrl = validated.ok ? validated.anthropicBaseUrl : 'https://api.normahub.cc';
+    const primary = sanitizeModelId(input.defaultModel, DEFAULT_MODEL);
+    const fast = sanitizeModelId(input.fastModel, DEFAULT_FAST_MODEL);
 
     return [
         '# NormaHub AI Gateway — IDE / Assistant Setup Guide',
@@ -153,7 +164,7 @@ export function buildIdeGuideMarkdown(input: IntegrationInput): string {
         `- **API Key:** Use your key from SecretStorage / https://normahub.cc/dashboard`,
         `- **Recommended Primary Model:** \`${primary}\``,
         `- **Recommended Fast Model:** \`${fast}\``,
-        `- **Claude Opus 5.5 Note:** \`claude-opus-5-5\` uses Anthropic \`/v1/messages\` (\`https://api.normahub.cc\` without \`/v1\`).`,
+        `- **Claude Opus 5.5 Note:** \`claude-opus-5-5\` uses Anthropic \`/v1/messages\` (\`${anthropicUrl}\` without \`/v1\`).`,
         '',
         '## VS Code Copilot Chat (BYOK)',
         '',

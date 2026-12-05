@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import type {
     CatalogService,
     ModelProtocol,
@@ -18,9 +19,15 @@ export interface ToolCallPart {
     input: Record<string, unknown>;
 }
 
+export interface ImageAttachment {
+    mimeType: string;
+    dataBase64: string;
+}
+
 export interface ChatTurnMessage {
     role: 'system' | 'user' | 'assistant';
     content: string;
+    images?: ImageAttachment[];
     toolCalls?: ToolCallPart[];
     toolResults?: Array<{ callId: string; content: string }>;
 }
@@ -35,6 +42,7 @@ export interface CompletionRequest {
     tools?: ToolDefinition[];
     toolMode?: 'auto' | 'required';
     protocolOverride?: ModelProtocol;
+    idleTimeoutMs?: number;
 }
 
 export interface StreamCallbacks {
@@ -86,29 +94,57 @@ export class NormaHubError extends Error {
 export function mapNormaHubHttpError(
     status: number,
     rawBody: string,
-    requestId?: string
+    requestId?: string,
+    retryAfterHeader?: string | null
 ): NormaHubError {
     let code = `http_${status}`;
     let detail = '';
-    try {
-        const parsed = JSON.parse(rawBody) as {
-            error?: { message?: string; code?: string; type?: string };
-            detail?: string;
-        };
-        if (parsed.error?.code) {
-            code = String(parsed.error.code);
+    const trimmed = rawBody.trim();
+    if (trimmed.startsWith('<')) {
+        detail = trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+    } else if (trimmed) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const rec = parsed as Record<string, unknown>;
+                const errVal = rec.error;
+                if (typeof errVal === 'string') {
+                    detail = errVal;
+                } else if (errVal && typeof errVal === 'object' && !Array.isArray(errVal)) {
+                    const errObj = errVal as Record<string, unknown>;
+                    if (errObj.code) {
+                        code = String(errObj.code);
+                    } else if (errObj.type) {
+                        code = String(errObj.type);
+                    }
+                    if (errObj.message) {
+                        detail = String(errObj.message);
+                    }
+                }
+                if (!detail && rec.detail !== undefined) {
+                    if (typeof rec.detail === 'string') {
+                        detail = rec.detail;
+                    } else if (Array.isArray(rec.detail)) {
+                        detail = rec.detail
+                            .map((entry) => {
+                                if (entry && typeof entry === 'object' && 'msg' in entry) {
+                                    return String((entry as Record<string, unknown>).msg);
+                                }
+                                return JSON.stringify(entry);
+                            })
+                            .join('; ');
+                    } else {
+                        detail = String(rec.detail);
+                    }
+                }
+            }
+        } catch {
+            detail = trimmed.slice(0, 180);
         }
-        if (parsed.error?.message) {
-            detail = String(parsed.error.message);
-        } else if (parsed.detail) {
-            detail = String(parsed.detail);
-        }
-    } catch {
-        detail = rawBody.trim().slice(0, 180);
     }
 
     const reqTag = requestId ? ` [Request-ID: ${requestId}]` : '';
-    if (status === 401 || code === 'invalid_api_key') {
+    if (status === 401 || code === 'invalid_api_key' || code === 'authentication_error') {
         return new NormaHubError(
             status,
             code,
@@ -124,7 +160,7 @@ export function mapNormaHubHttpError(
             requestId
         );
     }
-    if (status === 403 || code === 'model_not_allowed') {
+    if (status === 403 || code === 'model_not_allowed' || code === 'permission_error') {
         return new NormaHubError(
             status,
             code,
@@ -141,10 +177,13 @@ export function mapNormaHubHttpError(
                 requestId
             );
         }
+        const retryNote = retryAfterHeader?.trim()
+            ? ` Retry after ${retryAfterHeader.trim()}s.`
+            : ' Retry shortly.';
         return new NormaHubError(
             status,
             code,
-            `Rate limit exceeded (HTTP 429). Retry shortly.${reqTag}`,
+            `Rate limit exceeded (HTTP 429).${retryNote}${reqTag}`,
             requestId
         );
     }
@@ -160,17 +199,29 @@ export function mapNormaHubHttpError(
     return new NormaHubError(status, code, `NormaHub HTTP ${status}${suffix}${reqTag}`, requestId);
 }
 
-function linkAbortSignals(outer?: AbortSignal, timeoutMs = 45_000): {
+function createIdleTimeoutController(
+    outer?: AbortSignal,
+    idleTimeoutMs = 60_000
+): {
     signal: AbortSignal;
+    reset: () => void;
     cleanup: () => void;
     didTimeout: () => boolean;
 } {
     const controller = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-    }, timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const arm = (): void => {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+        timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, idleTimeoutMs);
+    };
+    arm();
 
     const onOuterAbort = (): void => controller.abort();
     if (outer) {
@@ -183,17 +234,68 @@ function linkAbortSignals(outer?: AbortSignal, timeoutMs = 45_000): {
 
     return {
         signal: controller.signal,
+        reset: () => {
+            if (!controller.signal.aborted) {
+                arm();
+            }
+        },
         didTimeout: () => timedOut,
         cleanup: () => {
-            clearTimeout(timer);
+            if (timer !== undefined) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
             outer?.removeEventListener('abort', onOuterAbort);
         },
     };
 }
 
-function formatOpenAiChatMessages(messages: ChatTurnMessage[]): Array<Record<string, unknown>> {
+async function readTextBounded(resp: Response, maxBytes: number): Promise<string> {
+    if (!resp.body) {
+        const txt = await resp.text();
+        if (Buffer.byteLength(txt, 'utf8') > maxBytes) {
+            throw new NormaHubError(502, 'response_too_large', 'Gateway response exceeded size limit.');
+        }
+        return txt;
+    }
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+                break;
+            }
+            if (value && value.byteLength > 0) {
+                total += value.byteLength;
+                if (total > maxBytes) {
+                    throw new NormaHubError(
+                        502,
+                        'response_too_large',
+                        'Gateway response exceeded maximum allowed byte limit.'
+                    );
+                }
+                chunks.push(value);
+            }
+        }
+    } finally {
+        await reader.cancel().catch(() => undefined);
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+}
+
+export function formatOpenAiChatMessages(
+    messages: ChatTurnMessage[]
+): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
     for (const msg of messages) {
+        if (msg.role === 'system') {
+            if (msg.content.trim()) {
+                out.push({ role: 'system', content: msg.content.trim() });
+            }
+            continue;
+        }
         if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
             out.push({
                 role: 'assistant',
@@ -210,9 +312,7 @@ function formatOpenAiChatMessages(messages: ChatTurnMessage[]): Array<Record<str
             continue;
         }
         if (msg.role === 'user' && msg.toolResults && msg.toolResults.length > 0) {
-            if (msg.content.trim()) {
-                out.push({ role: 'user', content: msg.content });
-            }
+            // OpenAI requires role: "tool" immediately following assistant(tool_calls) before any user text.
             for (const tr of msg.toolResults) {
                 out.push({
                     role: 'tool',
@@ -220,6 +320,13 @@ function formatOpenAiChatMessages(messages: ChatTurnMessage[]): Array<Record<str
                     content: tr.content,
                 });
             }
+            if (msg.content.trim() || (msg.images && msg.images.length > 0)) {
+                out.push(formatOpenAiUserTurn(msg));
+            }
+            continue;
+        }
+        if (msg.role === 'user' && msg.images && msg.images.length > 0) {
+            out.push(formatOpenAiUserTurn(msg));
             continue;
         }
         out.push({ role: msg.role, content: msg.content });
@@ -227,7 +334,27 @@ function formatOpenAiChatMessages(messages: ChatTurnMessage[]): Array<Record<str
     return out;
 }
 
-function formatResponsesPayload(req: CompletionRequest, stream: boolean): Record<string, unknown> {
+function formatOpenAiUserTurn(msg: ChatTurnMessage): Record<string, unknown> {
+    if (!msg.images || msg.images.length === 0) {
+        return { role: 'user', content: msg.content };
+    }
+    const parts: Array<Record<string, unknown>> = [];
+    if (msg.content.trim()) {
+        parts.push({ type: 'text', text: msg.content });
+    }
+    for (const img of msg.images) {
+        parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
+        });
+    }
+    return { role: 'user', content: parts };
+}
+
+export function formatResponsesPayload(
+    req: CompletionRequest,
+    stream: boolean
+): Record<string, unknown> {
     const systems: string[] = [];
     const inputItems: Array<Record<string, unknown>> = [];
     for (const msg of req.messages) {
@@ -237,7 +364,36 @@ function formatResponsesPayload(req: CompletionRequest, stream: boolean): Record
             }
             continue;
         }
-        inputItems.push({ role: msg.role, content: msg.content });
+        if (msg.role === 'user' && msg.toolResults && msg.toolResults.length > 0) {
+            for (const tr of msg.toolResults) {
+                inputItems.push({
+                    type: 'function_call_output',
+                    call_id: tr.callId,
+                    output: tr.content,
+                });
+            }
+            if (msg.content.trim()) {
+                inputItems.push({ role: 'user', content: msg.content });
+            }
+            continue;
+        }
+        if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+            if (msg.content.trim()) {
+                inputItems.push({ role: 'assistant', content: msg.content });
+            }
+            for (const tc of msg.toolCalls) {
+                inputItems.push({
+                    type: 'function_call',
+                    call_id: tc.callId,
+                    name: tc.name,
+                    arguments: JSON.stringify(tc.input ?? {}),
+                });
+            }
+            continue;
+        }
+        if (msg.content || (msg.images && msg.images.length > 0)) {
+            inputItems.push({ role: msg.role, content: msg.content });
+        }
     }
     const body: Record<string, unknown> = {
         model: req.model,
@@ -253,12 +409,36 @@ function formatResponsesPayload(req: CompletionRequest, stream: boolean): Record
     if (typeof req.temperature === 'number') {
         body.temperature = req.temperature;
     }
+    if (req.tools && req.tools.length > 0) {
+        body.tools = req.tools.map((t) => ({
+            type: 'function',
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters ?? { type: 'object', properties: {} },
+        }));
+        body.tool_choice = req.toolMode === 'required' ? 'required' : 'auto';
+    }
     return body;
 }
 
-function formatAnthropicPayload(req: CompletionRequest, stream: boolean): Record<string, unknown> {
+function toAnthropicBlocks(content: unknown): Array<Record<string, unknown>> {
+    if (Array.isArray(content)) {
+        return content as Array<Record<string, unknown>>;
+    }
+    if (typeof content === 'string' && content.trim()) {
+        return [{ type: 'text', text: content }];
+    }
+    return [];
+}
+
+export function formatAnthropicPayload(
+    req: CompletionRequest,
+    stream: boolean
+): Record<string, unknown> {
     const systems: string[] = [];
-    const messages: Array<Record<string, unknown>> = [];
+    const rawMessages: Array<{ role: 'user' | 'assistant'; blocks: Array<Record<string, unknown>> }> =
+        [];
+
     for (const msg of req.messages) {
         if (msg.role === 'system') {
             if (msg.content.trim()) {
@@ -268,7 +448,7 @@ function formatAnthropicPayload(req: CompletionRequest, stream: boolean): Record
         }
         if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
             const blocks: Array<Record<string, unknown>> = [];
-            if (msg.content) {
+            if (msg.content.trim()) {
                 blocks.push({ type: 'text', text: msg.content });
             }
             for (const tc of msg.toolCalls) {
@@ -276,26 +456,71 @@ function formatAnthropicPayload(req: CompletionRequest, stream: boolean): Record
                     type: 'tool_use',
                     id: tc.callId,
                     name: tc.name,
-                    input: tc.input ?? {},
+                    input: tc.input && !Array.isArray(tc.input) ? tc.input : {},
                 });
             }
-            messages.push({ role: 'assistant', content: blocks });
+            if (blocks.length > 0) {
+                rawMessages.push({ role: 'assistant', blocks });
+            }
             continue;
         }
-        if (msg.role === 'user' && msg.toolResults && msg.toolResults.length > 0) {
-            const blocks: Array<Record<string, unknown>> = msg.toolResults.map((tr) => ({
-                type: 'tool_result',
-                tool_use_id: tr.callId,
-                content: tr.content,
-            }));
+        if (msg.role === 'user') {
+            const blocks: Array<Record<string, unknown>> = [];
+            if (msg.toolResults && msg.toolResults.length > 0) {
+                for (const tr of msg.toolResults) {
+                    blocks.push({
+                        type: 'tool_result',
+                        tool_use_id: tr.callId,
+                        content: tr.content,
+                    });
+                }
+            }
+            if (msg.images && msg.images.length > 0) {
+                for (const img of msg.images) {
+                    blocks.push({
+                        type: 'image',
+                        source: {
+                            type: 'base64',
+                            media_type: img.mimeType,
+                            data: img.dataBase64,
+                        },
+                    });
+                }
+            }
             if (msg.content.trim()) {
                 blocks.push({ type: 'text', text: msg.content });
             }
-            messages.push({ role: 'user', content: blocks });
+            if (blocks.length > 0) {
+                rawMessages.push({ role: 'user', blocks });
+            }
             continue;
         }
-        messages.push({ role: msg.role, content: msg.content });
+        const blocks = toAnthropicBlocks(msg.content);
+        if (blocks.length > 0) {
+            rawMessages.push({ role: msg.role, blocks });
+        }
     }
+
+    // Anthropic strictly requires alternating roles starting with "user".
+    const normalized: Array<{ role: 'user' | 'assistant'; blocks: Array<Record<string, unknown>> }> =
+        [];
+    for (const item of rawMessages) {
+        if (normalized.length === 0 && item.role === 'assistant') {
+            continue;
+        }
+        const prev = normalized[normalized.length - 1];
+        if (prev && prev.role === item.role) {
+            prev.blocks.push(...item.blocks);
+        } else {
+            normalized.push({ role: item.role, blocks: [...item.blocks] });
+        }
+    }
+
+    const messages = normalized.map((m) =>
+        m.blocks.length === 1 && m.blocks[0].type === 'text'
+            ? { role: m.role, content: String(m.blocks[0].text ?? '') }
+            : { role: m.role, content: m.blocks }
+    );
 
     const body: Record<string, unknown> = {
         model: req.model,
@@ -321,19 +546,19 @@ function formatAnthropicPayload(req: CompletionRequest, stream: boolean): Record
     return body;
 }
 
-function safeJsonObject(raw: string): Record<string, unknown> {
+function parseStrictJsonObject(raw: string): Record<string, unknown> {
     if (!raw.trim()) {
         return {};
     }
-    try {
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
-        }
-        return { value: parsed };
-    } catch {
-        return { raw };
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
     }
+    return { value: parsed };
+}
+
+function nextFallbackCallId(): string {
+    return `call_${crypto.randomUUID().slice(0, 8)}`;
 }
 
 export class NormaHubGateway {
@@ -365,24 +590,65 @@ export class NormaHubGateway {
         if (!base.ok) {
             throw new Error(base.error ?? 'Invalid gateway baseUrl');
         }
-        if (!req.apiKey.trim()) {
+        const apiKey = req.apiKey.trim();
+        if (!apiKey) {
             throw new Error('NormaHub API key is not configured.');
         }
 
         const hasTools = Array.isArray(req.tools) && req.tools.length > 0;
+        const hasToolHistory = req.messages.some(
+            (m) => (m.toolCalls?.length ?? 0) > 0 || (m.toolResults?.length ?? 0) > 0
+        );
+        const modelInfo = this.catalogService.findCachedModel(req.model);
         let protocol = this.resolveModelProtocol(req.model, req.protocolOverride);
-        // When tool calling is requested on non-anthropic-only models, use /v1/chat/completions
-        // for standard delta.tool_calls payloads (or /v1/messages for Claude Opus 5.5).
-        if (hasTools && protocol === 'openai-responses') {
+        if (
+            (hasTools || hasToolHistory) &&
+            protocol === 'openai-responses' &&
+            (!modelInfo || modelInfo.supportsChatCompletions)
+        ) {
             protocol = 'openai-chat';
         }
 
+        let hasEmitted = false;
+        const trackedCallbacks: StreamCallbacks = {
+            onFirstToken: callbacks.onFirstToken,
+            onTextDelta: (chunk) => {
+                if (chunk) {
+                    hasEmitted = true;
+                }
+                callbacks.onTextDelta?.(chunk);
+            },
+            onToolCall: (tc) => {
+                hasEmitted = true;
+                callbacks.onToolCall?.(tc);
+            },
+        };
+
         try {
-            return await this.executeRequest(protocol, base, req, true, callbacks, signal);
+            return await this.executeRequest(
+                protocol,
+                base,
+                { ...req, apiKey },
+                true,
+                trackedCallbacks,
+                signal
+            );
         } catch (err) {
-            if (err instanceof NormaHubError && err.code === 'streaming_not_enabled') {
-                // Safe single fallback when gateway disabled streaming before execution (HTTP 503).
-                return await this.executeRequest(protocol, base, req, false, callbacks, signal);
+            if (
+                err instanceof NormaHubError &&
+                err.status === 503 &&
+                err.code === 'streaming_not_enabled' &&
+                !hasEmitted &&
+                !signal?.aborted
+            ) {
+                return await this.executeRequest(
+                    protocol,
+                    base,
+                    { ...req, apiKey },
+                    false,
+                    callbacks,
+                    signal
+                );
             }
             throw err;
         }
@@ -447,7 +713,11 @@ export class NormaHubGateway {
             }
         }
 
-        const { signal, cleanup, didTimeout } = linkAbortSignals(outerSignal, 60_000);
+        const idleMs = req.idleTimeoutMs ?? 60_000;
+        const { signal, reset, cleanup, didTimeout } = createIdleTimeoutController(
+            outerSignal,
+            idleMs
+        );
         try {
             const resp = await this.fetchImpl(url, {
                 method: 'POST',
@@ -455,15 +725,21 @@ export class NormaHubGateway {
                 body: JSON.stringify(payload),
                 signal,
             });
+            reset();
             const requestId = resp.headers.get('x-request-id') ?? undefined;
             if (!resp.ok) {
-                const body = await resp.text();
-                throw mapNormaHubHttpError(resp.status, body, requestId);
+                const body = await readTextBounded(resp, 512 * 1024);
+                throw mapNormaHubHttpError(
+                    resp.status,
+                    body,
+                    requestId,
+                    resp.headers.get('retry-after')
+                );
             }
 
             const contentType = (resp.headers.get('content-type') ?? '').toLowerCase();
             if (!stream || !contentType.includes('text/event-stream') || !resp.body) {
-                const rawJson = await resp.text();
+                const rawJson = await readTextBounded(resp, 4 * 1024 * 1024);
                 return this.parseNonStreamingResponse(
                     protocol,
                     rawJson,
@@ -480,11 +756,16 @@ export class NormaHubGateway {
                 url,
                 startedAt,
                 requestId,
-                callbacks
+                callbacks,
+                reset
             );
         } catch (err) {
             if (didTimeout()) {
-                throw new Error(`Request timed out after 60s (${url})`);
+                throw new NormaHubError(
+                    504,
+                    'idle_timeout',
+                    `Stream timed out after ${idleMs}ms without data (${url})`
+                );
             }
             throw err;
         } finally {
@@ -500,7 +781,39 @@ export class NormaHubGateway {
         requestId: string | undefined,
         callbacks: StreamCallbacks
     ): CompletionResult {
-        const parsed = JSON.parse(rawJson) as Record<string, any>;
+        const trimmed = rawJson.trim();
+        if (trimmed.startsWith('<')) {
+            throw new NormaHubError(
+                502,
+                'invalid_json',
+                'Gateway returned HTML instead of JSON.',
+                requestId
+            );
+        }
+        let rawParsed: unknown;
+        try {
+            rawParsed = JSON.parse(trimmed);
+        } catch {
+            throw new NormaHubError(
+                502,
+                'invalid_json',
+                'Gateway returned malformed JSON response.',
+                requestId
+            );
+        }
+        if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+            throw new NormaHubError(
+                502,
+                'invalid_json',
+                'Gateway returned non-object JSON payload.',
+                requestId
+            );
+        }
+        const parsed = rawParsed as Record<string, any>;
+        if (parsed.error) {
+            throw mapNormaHubHttpError(502, rawJson, requestId);
+        }
+
         let text = '';
         const toolCalls: ToolCallPart[] = [];
 
@@ -511,10 +824,10 @@ export class NormaHubGateway {
                     text += block.text;
                 } else if (block?.type === 'tool_use' && block.name) {
                     const tc: ToolCallPart = {
-                        callId: String(block.id ?? `call_${toolCalls.length + 1}`),
+                        callId: String(block.id ?? nextFallbackCallId()),
                         name: String(block.name),
                         input:
-                            block.input && typeof block.input === 'object'
+                            block.input && typeof block.input === 'object' && !Array.isArray(block.input)
                                 ? (block.input as Record<string, unknown>)
                                 : {},
                     };
@@ -532,6 +845,12 @@ export class NormaHubGateway {
                                 text += c.text;
                             }
                         }
+                    } else if (item?.type === 'function_call' && item.name) {
+                        toolCalls.push({
+                            callId: String(item.call_id ?? item.id ?? nextFallbackCallId()),
+                            name: String(item.name),
+                            input: parseStrictJsonObject(String(item.arguments ?? '{}')),
+                        });
                     }
                 }
             }
@@ -548,9 +867,9 @@ export class NormaHubGateway {
                 for (const tc of msg.tool_calls) {
                     if (tc?.function?.name) {
                         toolCalls.push({
-                            callId: String(tc.id ?? `call_${toolCalls.length + 1}`),
+                            callId: String(tc.id ?? nextFallbackCallId()),
                             name: String(tc.function.name),
-                            input: safeJsonObject(String(tc.function.arguments ?? '{}')),
+                            input: parseStrictJsonObject(String(tc.function.arguments ?? '{}')),
                         });
                     }
                 }
@@ -576,15 +895,20 @@ export class NormaHubGateway {
         endpointUsed: string,
         startedAt: number,
         requestId: string | undefined,
-        callbacks: StreamCallbacks
+        callbacks: StreamCallbacks,
+        onChunkActivity: () => void
     ): Promise<CompletionResult> {
         let fullText = '';
         let ttftMs: number | null = null;
         let stopStream = false;
+        let sawFinishReason = false;
+        let syntheticToolIndex = 1000;
 
-        // Tool-call accumulators for streaming deltas.
         const openAiTools = new Map<number, { callId: string; name: string; args: string }>();
-        const anthropicTools = new Map<number, { callId: string; name: string; args: string }>();
+        const anthropicTools = new Map<
+            number,
+            { callId: string; name: string; args: string; initialInput?: Record<string, unknown> }
+        >();
         const completedTools: ToolCallPart[] = [];
 
         const emitText = (chunk: string): void => {
@@ -599,36 +923,70 @@ export class NormaHubGateway {
             callbacks.onTextDelta?.(chunk);
         };
 
-        const handleFrame = (frame: SseFrame): void => {
+        const parser = createSseFrameParser((frame: SseFrame): void => {
             if (stopStream) {
                 return;
             }
-            if (frame.data === '[DONE]') {
+            if (frame.data.trim() === '[DONE]') {
                 stopStream = true;
+                parser.stop();
                 return;
             }
 
-            let parsed: Record<string, any>;
+            if (frame.event === 'error') {
+                let errMsg = frame.data.trim() || 'Upstream streaming error';
+                let errCode = 'stream_error';
+                let errStatus = 502;
+                try {
+                    const errObj: unknown = JSON.parse(frame.data);
+                    if (errObj && typeof errObj === 'object' && !Array.isArray(errObj)) {
+                        const r = errObj as Record<string, any>;
+                        errMsg = String(r.error?.message ?? r.message ?? errMsg);
+                        errCode = String(r.error?.code ?? r.error?.type ?? errCode);
+                        if (typeof r.error?.status === 'number') {
+                            errStatus = r.error.status;
+                        }
+                    }
+                } catch {
+                    // Preserve plain-text SSE error body instead of silently swallowing.
+                }
+                throw new NormaHubError(errStatus, errCode, errMsg, requestId);
+            }
+
+            let rawParsed: unknown;
             try {
-                parsed = JSON.parse(frame.data) as Record<string, any>;
+                rawParsed = JSON.parse(frame.data);
             } catch {
                 return;
             }
+            if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+                return;
+            }
+            const parsed = rawParsed as Record<string, any>;
 
-            if (frame.event === 'error' || parsed.error) {
+            if (parsed.error) {
                 const msg = parsed.error?.message ?? parsed.message ?? 'Upstream streaming error';
-                const code = parsed.error?.code ?? 'stream_error';
+                const code = parsed.error?.code ?? parsed.error?.type ?? 'stream_error';
                 throw new NormaHubError(502, String(code), String(msg), requestId);
             }
 
             if (protocol === 'anthropic-messages') {
                 const evType = parsed.type ?? frame.event;
                 if (evType === 'content_block_start' && parsed.content_block?.type === 'tool_use') {
-                    const idx = Number(parsed.index ?? 0);
+                    const idx = Number.isFinite(Number(parsed.index)) ? Number(parsed.index) : 0;
+                    const rawIn = parsed.content_block.input;
+                    const initialInput =
+                        rawIn &&
+                        typeof rawIn === 'object' &&
+                        !Array.isArray(rawIn) &&
+                        Object.keys(rawIn).length > 0
+                            ? (rawIn as Record<string, unknown>)
+                            : undefined;
                     anthropicTools.set(idx, {
-                        callId: String(parsed.content_block.id ?? `call_${idx}`),
+                        callId: String(parsed.content_block.id ?? nextFallbackCallId()),
                         name: String(parsed.content_block.name ?? ''),
                         args: '',
+                        initialInput,
                     });
                 } else if (evType === 'content_block_delta') {
                     const delta = parsed.delta;
@@ -644,18 +1002,25 @@ export class NormaHubGateway {
                         }
                     }
                 } else if (evType === 'content_block_stop') {
-                    const idx = Number(parsed.index ?? 0);
+                    const idx = Number.isFinite(Number(parsed.index)) ? Number(parsed.index) : 0;
                     const acc = anthropicTools.get(idx);
                     if (acc?.name) {
+                        const input = acc.args.trim()
+                            ? parseStrictJsonObject(acc.args)
+                            : (acc.initialInput ?? {});
                         const tc: ToolCallPart = {
                             callId: acc.callId,
                             name: acc.name,
-                            input: safeJsonObject(acc.args),
+                            input,
                         };
                         completedTools.push(tc);
                         callbacks.onToolCall?.(tc);
                         anthropicTools.delete(idx);
                     }
+                } else if (evType === 'message_stop') {
+                    sawFinishReason = true;
+                    stopStream = true;
+                    parser.stop();
                 }
                 return;
             }
@@ -668,40 +1033,54 @@ export class NormaHubGateway {
                     const msg = parsed.response?.error?.message ?? 'Responses API failed mid-stream';
                     throw new NormaHubError(502, 'response_failed', String(msg), requestId);
                 } else if (evType === 'response.completed') {
+                    sawFinishReason = true;
                     stopStream = true;
+                    parser.stop();
                 }
                 return;
             }
 
             // OpenAI /v1/chat/completions
             const choice = parsed.choices?.[0];
+            if (choice?.finish_reason) {
+                sawFinishReason = true;
+            }
             const delta = choice?.delta;
             if (typeof delta?.content === 'string') {
                 emitText(delta.content);
             }
             if (Array.isArray(delta?.tool_calls)) {
-                for (const piece of delta.tool_calls) {
-                    const idx = Number(piece?.index ?? 0);
+                for (let pos = 0; pos < delta.tool_calls.length; pos++) {
+                    const piece = delta.tool_calls[pos];
+                    let idx: number;
+                    if (typeof piece?.index === 'number' && Number.isFinite(piece.index)) {
+                        idx = piece.index;
+                    } else if (typeof piece?.id === 'string' && piece.id) {
+                        idx = syntheticToolIndex++;
+                    } else if (delta.tool_calls.length > 1) {
+                        idx = syntheticToolIndex++;
+                    } else {
+                        idx = 0;
+                    }
                     const current = openAiTools.get(idx) ?? {
                         callId: '',
                         name: '',
                         args: '',
                     };
-                    if (typeof piece.id === 'string' && piece.id) {
+                    if (typeof piece?.id === 'string' && piece.id) {
                         current.callId = piece.id;
                     }
-                    if (typeof piece.function?.name === 'string' && piece.function.name) {
+                    if (typeof piece?.function?.name === 'string' && piece.function.name) {
                         current.name = piece.function.name;
                     }
-                    if (typeof piece.function?.arguments === 'string') {
+                    if (typeof piece?.function?.arguments === 'string') {
                         current.args += piece.function.arguments;
                     }
                     openAiTools.set(idx, current);
                 }
             }
-        };
+        });
 
-        const parser = createSseFrameParser(handleFrame);
         const decoder = new TextDecoder('utf-8');
         const reader = body.getReader();
         try {
@@ -711,6 +1090,7 @@ export class NormaHubGateway {
                     break;
                 }
                 if (value && value.byteLength > 0) {
+                    onChunkActivity();
                     parser.push(decoder.decode(value, { stream: true }));
                 }
             }
@@ -718,30 +1098,69 @@ export class NormaHubGateway {
             if (tail && !stopStream) {
                 parser.push(tail);
             }
-            parser.flush();
+            if (!stopStream) {
+                parser.flush();
+            }
         } finally {
             await reader.cancel().catch(() => undefined);
         }
 
-        // Emit any OpenAI streaming tool calls accumulated cleanly before stream end.
+        // Emit OpenAI streaming tool calls ONLY if JSON arguments parse cleanly.
         for (const idx of [...openAiTools.keys()].sort((a, b) => a - b)) {
             const acc = openAiTools.get(idx);
             if (acc?.name) {
+                let parsedInput: Record<string, unknown>;
+                try {
+                    parsedInput = parseStrictJsonObject(acc.args);
+                } catch {
+                    throw new NormaHubError(
+                        502,
+                        'stream_truncated',
+                        `Stream truncated mid-tool call for "${acc.name}"${sawFinishReason ? '' : ' (unexpected EOF)'}.`,
+                        requestId
+                    );
+                }
                 const tc: ToolCallPart = {
-                    callId: acc.callId || `call_${idx + 1}`,
+                    callId: acc.callId || nextFallbackCallId(),
                     name: acc.name,
-                    input: safeJsonObject(acc.args),
+                    input: parsedInput,
                 };
                 completedTools.push(tc);
                 callbacks.onToolCall?.(tc);
             }
         }
+        // Any unclosed Anthropic tool_use block means stream terminated before completion.
         for (const acc of anthropicTools.values()) {
             if (acc.name) {
+                if (acc.args.trim()) {
+                    try {
+                        const input = parseStrictJsonObject(acc.args);
+                        if (stopStream || sawFinishReason) {
+                            const tc: ToolCallPart = {
+                                callId: acc.callId,
+                                name: acc.name,
+                                input,
+                            };
+                            completedTools.push(tc);
+                            callbacks.onToolCall?.(tc);
+                            continue;
+                        }
+                    } catch {
+                        // Fall through to stream_truncated error.
+                    }
+                }
+                if (!stopStream && !sawFinishReason) {
+                    throw new NormaHubError(
+                        502,
+                        'stream_truncated',
+                        `Stream closed before tool call "${acc.name}" completed.`,
+                        requestId
+                    );
+                }
                 const tc: ToolCallPart = {
                     callId: acc.callId,
                     name: acc.name,
-                    input: safeJsonObject(acc.args),
+                    input: acc.initialInput ?? {},
                 };
                 completedTools.push(tc);
                 callbacks.onToolCall?.(tc);
@@ -774,15 +1193,16 @@ export class NormaHubGateway {
             };
         }
 
-        const { signal: probeSignal, cleanup } = linkAbortSignals(signal, 10_000);
+        const { signal: probeSignal, cleanup } = createIdleTimeoutController(signal, 10_000);
         const started = Date.now();
         try {
-            const healthResp = await this.fetchImpl(`${base.origin}/health`, {
+            const healthResp = await this.fetchImpl(base.healthUrl, {
                 method: 'GET',
                 signal: probeSignal,
             });
             const latencyMs = Math.max(1, Date.now() - started);
             const healthHttp = healthResp.status;
+            await healthResp.body?.cancel().catch(() => undefined);
             if (!healthResp.ok) {
                 return {
                     ok: false,
@@ -813,8 +1233,13 @@ export class NormaHubGateway {
             });
             const authHttp = modelsResp.status;
             if (modelsResp.ok) {
-                const payload = (await modelsResp.json().catch(() => ({}))) as { data?: unknown[] };
-                const modelCount = Array.isArray(payload.data) ? payload.data.length : undefined;
+                const rawPayload = (await modelsResp.json().catch(() => null)) as unknown;
+                const payloadObj =
+                    rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+                        ? (rawPayload as { data?: unknown[] })
+                        : null;
+                const modelCount =
+                    payloadObj && Array.isArray(payloadObj.data) ? payloadObj.data.length : undefined;
                 return {
                     ok: true,
                     healthHttp,
@@ -828,6 +1253,7 @@ export class NormaHubGateway {
                             : `Connected & authorized (${latencyMs}ms)`,
                 };
             }
+            await modelsResp.body?.cancel().catch(() => undefined);
             if (authHttp === 401) {
                 return {
                     ok: false,

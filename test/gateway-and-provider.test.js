@@ -70,13 +70,16 @@ test('NormaHubGateway routes claude-opus-5-5 to /v1/messages (no /v1/v1) and str
     const fetchMock = async (url, init) => {
         calls.push({ url, init: JSON.parse(init.body), headers: init.headers });
         const enc = new TextEncoder();
-        // Split multibyte UTF-8 "Привет" cleanly across chunks.
-        const part = enc.encode('event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Привет!"}}\n\n');
-        const mid = Math.floor(part.length / 2);
+        // Split multibyte UTF-8 Cyrillic ("Привет") AND 4-byte emoji ("🚀") mid-codepoint across chunks.
+        const part = enc.encode('event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Привет! 🚀"}}\n\n');
+        const hiOffset = part.indexOf(0xD0); // first byte of Cyrillic 'П'
+        const emojiOffset = part.indexOf(0xF0); // first byte of 4-byte '🚀'
+        assert.ok(hiOffset > 0 && emojiOffset > hiOffset);
         return new Response(
             sseStreamFromChunks([
-                part.slice(0, mid),
-                part.slice(mid),
+                part.slice(0, hiOffset + 1),
+                part.slice(hiOffset + 1, emojiOffset + 2),
+                part.slice(emojiOffset + 2),
                 'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"read_file","input":{}}}\n\n',
                 'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a.ts\\"}"}}\n\n',
                 'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
@@ -110,7 +113,7 @@ test('NormaHubGateway routes claude-opus-5-5 to /v1/messages (no /v1/v1) and str
     assert.equal(calls[0].url, 'https://api.normahub.cc/v1/messages');
     assert.equal(calls[0].headers['anthropic-version'], '2023-06-01');
     assert.equal(calls[0].init.system, 'Be brief');
-    assert.equal(deltas.join(''), 'Привет!');
+    assert.equal(deltas.join(''), 'Привет! 🚀');
     assert.deepEqual(tools, [{ callId: 'call_1', name: 'read_file', input: { path: 'a.ts' } }]);
     assert.equal(res.requestId, 'req_anth_1');
 });

@@ -12,5 +12,5 @@
     "esModuleInterop": true,
     "skipLibCheck": true
   },
-  "include": ["src/core/**/*.ts", "src/providers/lmChatProvider.ts"]
+  "include": ["src/core/**/*.ts", "src/providers/lmChatProvider.ts", "src/providers/sidebarView.ts"]
 }

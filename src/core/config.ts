@@ -11,101 +11,104 @@ export interface BaseUrlValidationResult {
     url: string;
     origin: string;
     anthropicBaseUrl: string;
+    healthUrl: string;
+    catalogUrl: string;
     isCustomHost: boolean;
     error?: string;
 }
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const LOOPBACK_HOSTS = new Set([
+    'localhost',
+    '127.0.0.1',
+    '[::1]',
+    '::1',
+    '[0:0:0:0:0:0:0:1]',
+    '0:0:0:0:0:0:0:1',
+]);
 const KEY_PATTERN = /^[\x21-\x7E]+$/;
 
 function isLinkLocalMetadataHost(hostname: string): boolean {
     const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    return clean.startsWith('169.254.') || clean.startsWith('fe80:');
+    if (clean === 'metadata.google.internal') {
+        return true;
+    }
+    if (clean.startsWith('169.254.') || /^fe[89ab][0-9a-f]:/.test(clean)) {
+        return true;
+    }
+    // IPv4-mapped IPv6 link-local (::ffff:169.254.0.0/16 normalized to ::ffff:a9fe:xxxx)
+    if (clean.startsWith('::ffff:169.254.') || clean.startsWith('::ffff:a9fe:')) {
+        return true;
+    }
+    return false;
 }
 
 export function validateBaseUrl(raw?: string): BaseUrlValidationResult {
     const trimmed = (raw ?? '').trim();
+    const fallbackResult = (error: string): BaseUrlValidationResult => ({
+        ok: false,
+        url: DEFAULT_BASE_URL,
+        origin: DEFAULT_ORIGIN,
+        anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
+        healthUrl: `${DEFAULT_ANTHROPIC_BASE_URL}/health`,
+        catalogUrl: `${DEFAULT_ANTHROPIC_BASE_URL}/api/v1/public/models`,
+        isCustomHost: true,
+        error,
+    });
+
     if (!trimmed) {
         return {
             ok: true,
             url: DEFAULT_BASE_URL,
             origin: DEFAULT_ORIGIN,
             anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
+            healthUrl: `${DEFAULT_ANTHROPIC_BASE_URL}/health`,
+            catalogUrl: `${DEFAULT_ANTHROPIC_BASE_URL}/api/v1/public/models`,
             isCustomHost: false,
         };
     }
 
     if (trimmed.includes('#') || trimmed.includes('?')) {
-        return {
-            ok: false,
-            url: DEFAULT_BASE_URL,
-            origin: DEFAULT_ORIGIN,
-            anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
-            isCustomHost: true,
-            error: 'Gateway URL must not contain query parameters or #fragments.',
-        };
+        return fallbackResult('Gateway URL must not contain query parameters or #fragments.');
     }
 
     let parsed: URL;
     try {
         parsed = new URL(trimmed);
     } catch {
-        return {
-            ok: false,
-            url: DEFAULT_BASE_URL,
-            origin: DEFAULT_ORIGIN,
-            anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
-            isCustomHost: true,
-            error: 'Invalid gateway URL format.',
-        };
+        return fallbackResult('Invalid gateway URL format.');
     }
 
     if (parsed.username || parsed.password) {
-        return {
-            ok: false,
-            url: DEFAULT_BASE_URL,
-            origin: DEFAULT_ORIGIN,
-            anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
-            isCustomHost: true,
-            error: 'Gateway URL must not embed credentials.',
-        };
+        return fallbackResult('Gateway URL must not embed credentials.');
     }
 
     const hostLower = parsed.hostname.toLowerCase();
     if (isLinkLocalMetadataHost(hostLower)) {
-        return {
-            ok: false,
-            url: DEFAULT_BASE_URL,
-            origin: DEFAULT_ORIGIN,
-            anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
-            isCustomHost: true,
-            error: 'Link-local / cloud metadata hosts are blocked.',
-        };
+        return fallbackResult('Link-local / cloud metadata hosts are blocked.');
     }
 
     const isLoopback = LOOPBACK_HOSTS.has(hostLower);
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-        return {
-            ok: false,
-            url: DEFAULT_BASE_URL,
-            origin: DEFAULT_ORIGIN,
-            anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
-            isCustomHost: true,
-            error: 'Only HTTPS URLs are allowed (HTTP is permitted only for localhost/127.0.0.1).',
-        };
+        return fallbackResult(
+            'Only HTTPS URLs are allowed (HTTP is permitted only for localhost/127.0.0.1).'
+        );
     }
 
-    const pathname = parsed.pathname.replace(/\/+$/, '');
-    const normalizedUrl = `${parsed.origin}${pathname}`;
-    const anthropicPath = pathname.endsWith('/v1') ? pathname.slice(0, -3) : pathname;
-    const anthropicBaseUrl = `${parsed.origin}${anthropicPath}`;
+    const rawPathname = parsed.pathname.replace(/\/+$/, '');
+    const hasV1Suffix = /\/v1$/i.test(rawPathname);
+    const basePrefix = hasV1Suffix ? rawPathname.slice(0, -3) : rawPathname;
+    const normalizedPath = `${basePrefix}/v1`;
+    const normalizedUrl = `${parsed.origin}${normalizedPath}`;
+    const anthropicBaseUrl = `${parsed.origin}${basePrefix}`;
 
     return {
         ok: true,
         url: normalizedUrl,
         origin: parsed.origin,
         anthropicBaseUrl,
-        isCustomHost: parsed.origin !== DEFAULT_ORIGIN,
+        healthUrl: `${anthropicBaseUrl}/health`,
+        catalogUrl: `${anthropicBaseUrl}/api/v1/public/models`,
+        isCustomHost: anthropicBaseUrl !== DEFAULT_ORIGIN,
     };
 }
 
