@@ -33,10 +33,22 @@ export function buildWebviewShellHtml(opts: WebviewShellOptions): string {
     <div class="nh-title-row">
       <div class="nh-brand">
         <span class="nh-brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2.5" y="2.5" width="19" height="19" rx="4" />
-            <path d="M7.5 16V8l5.5 8V8" />
-            <path d="M15.5 10.5l2 1.5-2 1.5" />
+          <svg viewBox="5 5 54 54" width="24" height="24" fill="none">
+            <defs>
+              <linearGradient id="nh-logo-g" x1="7" y1="7" x2="57" y2="57" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#7537FB" />
+                <stop offset="52%" stop-color="#B634CD" />
+                <stop offset="100%" stop-color="#E92B9F" />
+              </linearGradient>
+              <linearGradient id="nh-logo-p" x1="17" y1="34" x2="34" y2="47" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#7F34F5" />
+                <stop offset="100%" stop-color="#B234D1" />
+              </linearGradient>
+            </defs>
+            <path d="M10.5 10.5H20.2L53.5 43.8V56.9H45L39.8 53H10.5Z" fill="#130C22" />
+            <path fill-rule="evenodd" fill="url(#nh-logo-g)" d="M12.2 7H22.8L51.6 35.8V13.8C51.6 13 51 12.4 50.2 12.4H41.6C41.1 12.4 40.8 12 40.8 11.5V7.9C40.8 7.4 41.1 7 41.6 7H51.8C54.7 7 57 9.3 57 12.2V56.2C57 56.6 56.6 57 56.2 57H52.4C52 57 51.6 56.6 51.6 56.2V44L21 13.4C20.4 12.8 19.8 12.4 19 12.4H13.8C13 12.4 12.4 13 12.4 13.8V50.2C12.4 51 13 51.6 13.8 51.6H41.2L46.6 57H12.2C9.3 57 7 54.7 7 51.8V12.2C7 9.3 9.3 7 12.2 7Z" />
+            <path d="M18 34L23.4 39.4L18 44.8" stroke="url(#nh-logo-p)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M26 46.2H33.4" stroke="url(#nh-logo-p)" stroke-width="3.5" stroke-linecap="round" />
           </svg>
         </span>
         <div>

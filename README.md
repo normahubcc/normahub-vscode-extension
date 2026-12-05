@@ -1,5 +1,3 @@
-# NormaHub AI Gateway for VS Code, Cursor & Windsurf
-
 <picture>
   <source
     media="(prefers-color-scheme: dark)"
@@ -10,14 +8,14 @@
     srcset="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/hero-light.png"
   >
   <img
-    alt="NormaHub AI Gateway VS Code Extension"
-    src="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/hero-dark.png"
+    alt="NormaHub AI Gateway — VS Code, Cursor & Windsurf"
+    src="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/hero-light.png"
   >
 </picture>
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
-[![VS Code](https://img.shields.io/badge/VS_Code-1.104%2B-7B48E8?style=flat-square)](https://code.visualstudio.com/)
-[![Docs](https://img.shields.io/badge/docs-normahub.cc%2Fdocs-7B48E8?style=flat-square)](https://normahub.cc/docs)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg?style=flat-square)](LICENSE)
+[![VS Code](https://img.shields.io/badge/VS_Code-1.104%2B-7B48E8.svg?style=flat-square)](https://code.visualstudio.com/)
+[![Docs](https://img.shields.io/badge/docs-normahub.cc%2Fdocs-7B48E8.svg?style=flat-square)](https://normahub.cc/docs)
 
 Официальное расширение для нативного подключения AI-моделей
 [NormaHub](https://normahub.cc) (`Claude Opus 5.5`, `Claude Sonnet 5.5`,
@@ -38,7 +36,7 @@
   >
   <img
     alt="NormaHub Sidebar UI Showcase"
-    src="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/ui-showcase-dark.png"
+    src="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/ui-showcase-light.png"
   >
 </picture>
 
