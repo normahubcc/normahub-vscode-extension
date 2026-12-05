@@ -1,53 +1,72 @@
 {
   "name": "normahub-ai-gateway",
   "displayName": "NormaHub AI Gateway",
-  "description": "Прямое подключение к моделям OpenAI, Claude и DeepSeek из РФ без VPN. Управление моделями, авто-конфигурация проектов и баланс.",
-  "version": "1.1.1",
+  "description": "%extension.description%",
+  "version": "2.0.0",
   "publisher": "normahub",
   "license": "MIT",
   "icon": "icon.png",
+  "homepage": "https://normahub.cc/docs",
+  "bugs": {
+    "url": "https://github.com/normahubcc/normahub-vscode-extension/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/normahubcc/normahub-vscode-extension"
   },
+  "galleryBanner": {
+    "color": "#0f172a",
+    "theme": "dark"
+  },
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.104.0"
   },
   "categories": [
     "AI",
-    "Programming Languages",
+    "Chat",
     "Machine Learning"
   ],
   "keywords": [
     "normahub",
+    "ai-gateway",
+    "byok",
+    "copilot",
     "openai",
     "claude",
-    "cursor",
-    "russia",
-    "no-vpn",
     "deepseek",
-    "cline",
-    "aider",
-    "windsurf"
+    "continue",
+    "claude-code",
+    "codex",
+    "aider"
   ],
-  "activationEvents": [
-    "onStartupFinished"
-  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%extension.untrustedWorkspaces%"
+    }
+  },
   "main": "./dist/extension.js",
   "scripts": {
-    "vscode:prepublish": "npm run build",
-    "compile": "tsc -p ./ --noEmit",
-    "watch": "tsc -watch -p ./",
-    "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "vscode:prepublish": "pnpm run build",
+    "compile": "tsc -p ./ --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify && esbuild ./src/webview/main.ts --bundle --outfile=media/webview.js --format=iife --platform=browser --target=es2022 --minify",
     "test": "tsc -p tsconfig.test.json && node --test",
-    "package": "python3 build_vsix.py"
+    "lint": "biome check src test",
+    "package": "vsce package --no-dependencies"
   },
   "contributes": {
+    "languageModelChatProviders": [
+      {
+        "vendor": "normahub",
+        "displayName": "NormaHub AI Gateway",
+        "managementCommand": "normahub.manage"
+      }
+    ],
     "viewsContainers": {
       "activitybar": [
         {
           "id": "normahub-sidebar",
-          "title": "NormaHub Gateway",
+          "title": "NormaHub",
           "icon": "media/normahub-icon.svg"
         }
       ]
@@ -63,28 +82,36 @@
     },
     "commands": [
       {
-        "command": "normahub.configureProject",
-        "title": "NormaHub: Настроить проект (Cursor, Windsurf, Aider, Cline)"
+        "command": "normahub.manage",
+        "title": "%cmd.manage%"
+      },
+      {
+        "command": "normahub.configureTools",
+        "title": "%cmd.configureTools%"
       },
       {
         "command": "normahub.switchModel",
-        "title": "NormaHub: Выбрать активную модель"
+        "title": "%cmd.switchModel%"
       },
       {
-        "command": "normahub.testPing",
-        "title": "NormaHub: Проверить задержку сети"
+        "command": "normahub.testConnection",
+        "title": "%cmd.testConnection%"
       },
       {
-        "command": "normahub.openBilling",
-        "title": "NormaHub: Открыть биллинг"
+        "command": "normahub.openDocs",
+        "title": "%cmd.openDocs%"
+      },
+      {
+        "command": "normahub.openDashboard",
+        "title": "%cmd.openDashboard%"
       },
       {
         "command": "normahub.explainSelection",
-        "title": "NormaHub: Объяснить выделенный код"
+        "title": "%cmd.explainSelection%"
       },
       {
         "command": "normahub.generateTests",
-        "title": "NormaHub: Сгенерировать тесты для выделенного кода"
+        "title": "%cmd.generateTests%"
       }
     ],
     "menus": {
@@ -102,36 +129,38 @@
       ]
     },
     "configuration": {
-      "title": "NormaHub Gateway",
+      "title": "NormaHub AI Gateway",
       "properties": {
         "normahub.baseUrl": {
           "type": "string",
+          "scope": "application",
           "default": "https://api.normahub.cc/v1",
-          "description": "Эндпоинт шлюза"
+          "description": "%config.baseUrl%"
         },
         "normahub.defaultModel": {
           "type": "string",
           "default": "claude-sonnet-5-5",
-          "enum": [
-            "claude-sonnet-5-5",
-            "gpt-6-astra",
-            "deepseek-v4.1-flash",
-            "claude-opus-5"
-          ],
-          "description": "Основная модель для работы с кодом"
+          "description": "%config.defaultModel%"
         },
         "normahub.fastModel": {
           "type": "string",
-          "default": "deepseek-v4.1-flash",
-          "description": "Модель для быстрых подсказок и автокомплита"
+          "default": "deepseek-v4.1-flash-1017",
+          "description": "%config.fastModel%"
         }
       }
     }
   },
   "devDependencies": {
-    "@types/node": "^18.19.0",
-    "@types/vscode": "^1.85.0",
-    "esbuild": "^0.20.0",
-    "typescript": "^5.3.0"
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.104.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "minimatch": ">=11.0.8",
+      "glob": ">=14.0.6"
+    }
   }
 }

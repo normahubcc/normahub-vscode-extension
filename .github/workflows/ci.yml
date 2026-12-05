@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,31 +23,32 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck TypeScript
+      - name: Typecheck TypeScript (extension + webview)
         run: pnpm run compile
 
-      - name: Unit tests
+      - name: Install and run Biome lint
+        run: npx @biomejs/biome@2.5.1 check src test
+
+      - name: Run unit tests
         run: pnpm test
 
-      - name: Build extension bundle
+      - name: Security audit (dependencies)
+        run: pnpm audit --audit-level=moderate
+
+      - name: Build production bundles
         run: pnpm run build
 
-      - name: Package VSIX
-        run: python3 build_vsix.py
+      - name: Package clean VSIX
+        run: pnpm exec vsce package --no-dependencies -o normahub-ai-gateway.vsix
 
-      - name: Upload VSIX Artifact
+      - name: Upload built VSIX Artifact
         uses: actions/upload-artifact@v4
         with:
           name: normahub-ai-gateway-vsix
-          path: "*.vsix"
+          path: normahub-ai-gateway.vsix

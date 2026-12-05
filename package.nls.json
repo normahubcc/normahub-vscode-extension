@@ -1,0 +1,15 @@
+{
+  "extension.description": "Connect NormaHub AI models (Claude, GPT, DeepSeek, Gemini, Grok, Qwen) natively as a VS Code Language Model Provider (BYOK), with secure SecretStorage keys, live catalog sync, and verified setup helpers.",
+  "extension.untrustedWorkspaces": "Workspace configuration helpers are disabled in untrusted workspaces.",
+  "cmd.manage": "NormaHub: Manage API Key & Gateway",
+  "cmd.configureTools": "NormaHub: Configure Coding Assistants (Continue, Claude Code, Codex, Aider)",
+  "cmd.switchModel": "NormaHub: Select Default Model from Live Catalog",
+  "cmd.testConnection": "NormaHub: Run Gateway & Key Diagnostics",
+  "cmd.openDocs": "NormaHub: Open Documentation",
+  "cmd.openDashboard": "NormaHub: Open Account Dashboard",
+  "cmd.explainSelection": "NormaHub: Explain Selected Code",
+  "cmd.generateTests": "NormaHub: Generate Unit Tests for Selection",
+  "config.baseUrl": "NormaHub OpenAI-compatible gateway base URL (application-scoped for security).",
+  "config.defaultModel": "Default primary model ID (e.g., claude-sonnet-5-5, claude-opus-5-5, gpt-6.2-sol).",
+  "config.fastModel": "Default fast model ID for quick edits/completions (e.g., deepseek-v4.1-flash-1017)."
+}

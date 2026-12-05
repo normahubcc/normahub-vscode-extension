@@ -4,12 +4,10 @@
 src/**
 test/**
 .test-dist/**
-build_vsix.py
+dist/*.map
 tsconfig*.json
+biome.json
 .gitignore
 node_modules/**
 *.vsix
 pnpm-lock.yaml
-llms.txt
-llms-full.txt
-CITATION.cff

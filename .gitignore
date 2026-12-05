@@ -1,5 +1,7 @@
 node_modules/
-dist/*.map
-.vscode-test/
+dist/
+media/webview.js
 .test-dist/
-*.log
+*.vsix
+*.tsbuildinfo
+.DS_Store

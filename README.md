@@ -1,105 +1,79 @@
-# NormaHub AI Gateway for Cursor & VS Code
+# NormaHub AI Gateway for VS Code, Cursor & Windsurf
 
-Официальное расширение для подключения прямого AI-шлюза [NormaHub](https://normahub.cc) в кодовые редакторы **Cursor**, **Windsurf**, **VS Code** и **VSCodium** без использования VPN.
+Официальное расширение для нативного подключения AI-моделей
+[NormaHub](https://normahub.cc) (`Claude Opus 5.5`, `Claude Sonnet 5.5`,
+`GPT-6.2 Sol`, `DeepSeek v4.1 Flash`, `Gemini 4`, `Grok 4.7`, `Kimi K3`,
+`Qwen 3.8`) напрямую в VS Code Chat (BYOK), Agent Mode и ассистентов кода.
 
----
-
-## Возможности
-
-* **Прямой сетевой маршрут в РФ без VPN:** Прямое обращение к `Claude Sonnet 5.5`, `GPT-6 Astra`, `DeepSeek v4.1 Flash` и `Claude Opus 5` с сетевой задержкой 35–45 мс.
-* **Безопасное хранение ключей:** API-ключ сохраняется в нативном системном хранилище (`SecretStorage` / OS Keychain), а не в открытом виде в настройках. В генерируемые файлы проекта ключ не записывается — там остаётся плейсхолдер, который вы вставляете вручную.
-* **Встроенный AI Playground в Sidebar:**
-  * Потоковый стриминг ответов (SSE).
-  * Замер реального времени до первого токена (TTFT).
-  * Подсчет затраченного времени.
-* **Контекстные команды анализа кода (Context Menu):**
-  * `NormaHub: Объяснить выделенный код` (глубокий технический разбор архитектуры и краевых случаев).
-  * `NormaHub: Сгенерировать тесты для выделенного кода` (генерация unit-тестов pytest / vitest).
-* **Генерация конфигураций проекта в 1 клик:**
-  * `.cursorrules` и `.cursor/rules/normahub.mdc` (Cursor).
-  * `.windsurfrules` (Windsurf Cascade).
-  * `.aider.conf.yml` (Aider CLI).
-  * `cline_custom_modes.json` и `.clinerules` (Cline).
-  * `.env.normahub.example` (шаблон переменных окружения).
-* **Сетевая диагностика:** Замер времени отклика до настроенного эндпоинта (`normahub.baseUrl`, по умолчанию `api.normahub.cc/v1`) прямо из боковой панели. Ответ с кодом не 2xx (например, 404/500) помечается как ошибка, а не как «шлюз доступен».
+- Документация API: [normahub.cc/docs](https://normahub.cc/docs)
+- Личный кабинет: [normahub.cc/dashboard](https://normahub.cc/dashboard)
 
 ---
 
-## Установка
+## Возможности `v2.0.0`
 
-### Установка из файла VSIX
-
-```bash
-# Установка в Cursor
-cursor --install-extension normahub-ai-gateway-1.1.1.vsix
-
-# Установка в VS Code
-code --install-extension normahub-ai-gateway-1.1.1.vsix
-```
-
-Либо через графический интерфейс:
-1. `Ctrl+Shift+X` (вкладка Extensions).
-2. Нажмите меню `...` в правом верхнем углу.
-3. Выберите **Install from VSIX...** и укажите файл `normahub-ai-gateway-1.1.1.vsix`.
-
----
-
-## Настройка
-
-1. Откройте вкладку **NormaHub** в боковой панели Activity Bar.
-2. Введите API-ключ шлюза (`nr_hub_...`) и нажмите **Сохранить в SecretStorage**.
-3. Выберите активную рабочую модель (`Claude Sonnet 5.5` или `DeepSeek v4.1 Flash`).
-4. Нажмите **Сгенерировать конфиги** для интеграции со всеми AI-ассистентами в текущем проекте.
+- **Нативный VS Code Language Model Chat Provider (BYOK):** поддержка API
+  `vscode.lm.registerLanguageModelChatProvider` (`VS Code 1.104+`). Модели
+  NormaHub работают прямо в Chat, Agent Mode, Tool Calling и Inline Chat.
+- **Автоматический роутинг по живому каталогу:** расширение загружает
+  `/api/v1/public/models` с TTL-кэшем, фильтрует медиа/видео-модели и само
+  выбирает нужный протокол (`POST /v1/messages` для `claude-opus-5-5`,
+  `POST /v1/responses` для стриминга, `POST /v1/chat/completions` для tool
+  calling с безопасным fallback при `503 streaming_not_enabled`).
+- **Безопасное хранение ключа:** ключ хранится в `vscode.SecretStorage`
+  (OS Keychain) или в переменной `NORMAHUB_API_KEY`; `OPENAI_API_KEY`
+  намеренно не читается.
+- **Sidebar Playground с защитой CSP:** выделенный браузерный бандл, строгий
+  `Content-Security-Policy` с одноразовым `nonce`, нулевая HTML-интерполяция,
+  отмена генерации (`AbortController`), сохранение вкладок через
+  `vscode.getState/setState`.
+- **Проверенные помощники настройки (`vscode.workspace.fs`):** неразрушающий
+  выбор конфигов без открытых секретов — Continue (`.continue/config.yaml`),
+  Claude Code (`.claude/settings.local.json`), Codex CLI (`.codex/config.toml`),
+  Aider (`.aider.conf.yml`) + подробная инструкция для Cursor/Windsurf/Cline.
+- **Двухступенчатая диагностика:** проверка `/health` + реальный запрос с
+  `Authorization: Bearer` к `/v1/models` (`401`/`402`/`403`/`429`).
 
 ---
 
-## Публикация
+## Быстрый старт
 
-### 1. Open-VSX Registry (Cursor, Windsurf, VSCodium)
+1. Установите расширение из **VS Code Marketplace** или **Open VSX**, либо
+   вручную из релизного `.vsix`:
 
-```bash
-npx ovsx publish normahub-ai-gateway-1.1.1.vsix -p <OPEN_VSX_TOKEN>
-```
+   ```bash
+   code --install-extension normahub-ai-gateway-2.0.0.vsix
+   ```
 
-### 2. Visual Studio Marketplace (VS Code)
-
-```bash
-npx @vscode/vsce publish --packagePath normahub-ai-gateway-1.1.1.vsix -p <VSCE_PAT>
-```
+1. Откройте боковую панель **NormaHub** (или в Copilot Chat: **Manage Models**
+   -> **NormaHub AI Gateway**) и сохраните API-ключ из
+   [личного кабинета](https://normahub.cc/dashboard).
 
 ---
 
-## Сборка из исходников
+## Разработка и проверки
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm run compile   # проверка типов (tsc --noEmit)
-pnpm test          # unit-тесты (node:test), VS Code не требуется
-pnpm run build     # сборка dist/extension.js (esbuild)
-python3 build_vsix.py
+pnpm run compile   # tsc --noEmit (extension + webview)
+pnpm run lint      # biome check src test
+pnpm test          # unit + provider тесты (node --test)
+pnpm run build     # esbuild бандлы (extension + webview)
+pnpm audit --audit-level=moderate
+pnpm exec vsce package --no-dependencies
 ```
-
-> Тесты запускаются на Node.js и не требуют установленного VS Code: чистая логика
-> (конфиг, HTTP-ошибки, SSE-парсер, генератор конфигов) вынесена в `src/lib`.
 
 ---
 
-## FAQ: Часто задаваемые вопросы
+## Безопасность
 
-### Как использовать Claude Sonnet 5.5 и DeepSeek в Cursor и VS Code в России без VPN?
-Установите расширение `normahub-ai-gateway-1.1.1.vsix` через `cursor --install-extension normahub-ai-gateway-1.1.1.vsix`. Введите ваш API-ключ в боковой панели NormaHub. Расширение направляет сетевые запросы напрямую на `https://api.normahub.cc/v1` с сетевой задержкой 35–45 мс без использования сторонних VPN.
+- Настройка `normahub.baseUrl` ограничена `"scope": "application"` и не
+  может быть подменена через `.vscode/settings.json` открытого репозитория.
+- Разрешён только `https:` (либо `http://localhost` / `http://127.0.0.1`),
+  блокируются query/`#fragment`, встроенные учётные данные и metadata-IP.
+- В недоверенных пространствах (`Untrusted Workspaces`) запись файлов в проект
+  заблокирована.
 
-### Как автоматически сгенерировать .cursorrules и .windsurfrules для проекта?
-В боковой панели расширения нажмите кнопку **Сгенерировать конфиги**. Плагин автоматически создаст в корне открытого воркспейса:
-- `.cursorrules` и `.cursor/rules/normahub.mdc` для Cursor
-- `.windsurfrules` для Windsurf Cascade
-- `.aider.conf.yml` для консольного AI-ассистента Aider
-- `cline_custom_modes.json` для расширения Cline
+## Лицензия
 
-### Где и как хранится API-ключ в расширении?
-Ключ сохраняется исключительно в защищенном нативном системном хранилище операционной системы (`vscode.SecretStorage` / OS Keychain / Linux Secret Service / Windows Credential Manager). Он никогда не записывается в открытом виде в `settings.json` и не попадает в генерируемые конфиги проекта (`.cursorrules`, `.aider.conf.yml`, `.env.normahub.example` — там остаётся плейсхолдер `nr_hub_YOUR_API_KEY`).
-
-Дополнительно можно задать ключ переменной окружения `NORMAHUB_API_KEY` (полезно для CI). Переменная `OPENAI_API_KEY` намеренно **не** используется: иначе сторонний ключ OpenAI мог бы уйти на шлюз NormaHub.
-
-### Как измерить сетевую задержку до первого токена (TTFT)?
-В боковой панели расширения встроен AI Playground. При отправке тестового промпта фиксируется реальное время ответа (Time To First Token) в миллисекундах и пинг до серверов шлюза.
+[MIT](LICENSE)

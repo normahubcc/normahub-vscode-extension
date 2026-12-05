@@ -1,727 +1,397 @@
 import * as vscode from 'vscode';
-import * as https from 'https';
-import * as fs from 'fs';
-import * as path from 'path';
+import { CatalogService } from './core/catalog';
 import {
+    type ApiKeySource,
+    DASHBOARD_URL,
     DEFAULT_BASE_URL,
     DEFAULT_FAST_MODEL,
     DEFAULT_MODEL,
-    buildChatCompletionsUrl,
-    buildModelsUrl,
-    maskApiKey,
-    resolveApiKey
-} from './lib/config';
-import { classifyPing, extractCompletionText, isSuccessStatus, parseHttpError } from './lib/http';
-import { createSseParser } from './lib/sse';
-import { buildProjectFiles } from './lib/scaffold';
+    DOCS_URL,
+    resolveApiKey,
+    validateApiKey,
+    validateBaseUrl,
+} from './core/config';
+import { NormaHubGateway } from './core/gateway';
+import { buildIdeGuideMarkdown, buildIntegrationFiles } from './core/integrations';
+import { NormaHubLanguageModelChatProvider } from './providers/lmChatProvider';
+import { NormaHubSidebarProvider } from './providers/sidebarView';
 
-const SECRET_KEY_NAME = 'normahub.apiKey';
-let statusBarItem: vscode.StatusBarItem;
+const SECRET_STORAGE_KEY = 'normahub.apiKey';
 
-export function activate(context: vscode.ExtensionContext) {
-    // 1. Status Bar Item
-    statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-    statusBarItem.command = 'normahub.switchModel';
-    statusBarItem.tooltip = 'NormaHub: кликните для выбора модели или настройки';
+let activeGateway: NormaHubGateway | undefined;
+let activeSidebar: NormaHubSidebarProvider | undefined;
+const activeActionControllers = new Set<AbortController>();
+
+function getExtensionConfig(): { baseUrl: string; defaultModel: string; fastModel: string } {
+    const cfg = vscode.workspace.getConfiguration('normahub');
+    return {
+        baseUrl: cfg.get<string>('baseUrl') || DEFAULT_BASE_URL,
+        defaultModel: cfg.get<string>('defaultModel') || DEFAULT_MODEL,
+        fastModel: cfg.get<string>('fastModel') || DEFAULT_FAST_MODEL,
+    };
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+    const outputChannel = vscode.window.createOutputChannel('NormaHub AI Gateway');
+    const catalogService = new CatalogService();
+    const gateway = new NormaHubGateway(catalogService);
+    activeGateway = gateway;
+
+    const getApiKey = async (): Promise<{ key: string; source: ApiKeySource }> => {
+        const secret = await context.secrets.get(SECRET_STORAGE_KEY);
+        return resolveApiKey({ secret, env: process.env });
+    };
+
+    const promptAndStoreApiKey = async (): Promise<string | undefined> => {
+        const entered = await vscode.window.showInputBox({
+            title: 'NormaHub AI Gateway API Key',
+            prompt: `Enter your NormaHub API key (get one at ${DASHBOARD_URL})`,
+            password: true,
+            ignoreFocusOut: true,
+            validateInput: (val) => {
+                const check = validateApiKey(val);
+                return check.ok ? undefined : (check.error ?? 'Invalid API key');
+            },
+        });
+        if (!entered) {
+            return undefined;
+        }
+        const trimmed = entered.trim();
+        await context.secrets.store(SECRET_STORAGE_KEY, trimmed);
+        return trimmed;
+    };
+
+    const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    statusBar.command = 'normahub.switchModel';
+
+    const updateStatusBar = (): void => {
+        const { defaultModel } = getExtensionConfig();
+        statusBar.text = `$(sparkle) NormaHub: ${defaultModel}`;
+        statusBar.tooltip = 'Click to switch active NormaHub model';
+        statusBar.show();
+    };
     updateStatusBar();
-    statusBarItem.show();
-    context.subscriptions.push(statusBarItem);
 
-    // 2. Webview Sidebar Provider
-    const sidebarProvider = new NormaHubSidebarProvider(context);
-    context.subscriptions.push(
-        vscode.window.registerWebviewViewProvider('normahub.controlView', sidebarProvider)
-    );
-
-    // 3. Commands
-    context.subscriptions.push(
-        vscode.commands.registerCommand('normahub.configureProject', () => configureProjectFiles(context)),
-        vscode.commands.registerCommand('normahub.switchModel', () => switchModelPrompt()),
-        vscode.commands.registerCommand('normahub.testPing', () => testGatewayPing()),
-        vscode.commands.registerCommand('normahub.openBilling', () => {
-            vscode.env.openExternal(vscode.Uri.parse('https://normahub.cc'));
-        }),
-        vscode.commands.registerCommand('normahub.explainSelection', () => handleCodeAction(context, 'explain')),
-        vscode.commands.registerCommand('normahub.generateTests', () => handleCodeAction(context, 'test'))
-    );
-}
-
-function updateStatusBar() {
-    const config = vscode.workspace.getConfiguration('normahub');
-    const model = config.get<string>('defaultModel', DEFAULT_MODEL);
-    const shortName = model.replace('claude-', '').replace('-flash', '');
-    statusBarItem.text = `$(hubot) NormaHub: ${shortName}`;
-}
-
-async function getApiKey(context: vscode.ExtensionContext): Promise<string> {
-    const secretKey = await context.secrets.get(SECRET_KEY_NAME);
-    return resolveApiKey({ secret: secretKey, env: process.env });
-}
-
-async function switchModelPrompt() {
-    const models = [
-        { label: 'claude-sonnet-5-5', description: 'Claude Sonnet 5.5', detail: 'Оптимально для написания кода, архитектуры и системного дизайна' },
-        { label: 'gpt-6-astra', description: 'GPT-6 Astra', detail: 'Флагман рассуждений, сложных алгоритмов и математической логики' },
-        { label: 'deepseek-v4.1-flash', description: 'DeepSeek v4.1 Flash', detail: 'Высокая скорость отклика и экономичный автокомплит' },
-        { label: 'claude-opus-5', description: 'Claude Opus 5', detail: 'Глубокий сквозной аудит больших кодовых баз' }
-    ];
-
-    const pick = await vscode.window.showQuickPick(models, {
-        placeHolder: 'Выберите активную модель для работы в редакторе'
+    const lmProvider = new NormaHubLanguageModelChatProvider({
+        catalogService,
+        gateway,
+        getBaseUrl: () => getExtensionConfig().baseUrl,
+        getApiKey,
+        promptForApiKey: promptAndStoreApiKey,
+        log: (line) => outputChannel.appendLine(`[Catalog] ${line}`),
     });
 
-    if (pick) {
-        const config = vscode.workspace.getConfiguration('normahub');
-        await config.update('defaultModel', pick.label, vscode.ConfigurationTarget.Global);
-        vscode.window.showInformationMessage(`Активная модель: ${pick.label}`);
-        updateStatusBar();
-    }
-}
+    const runDiagnostics = async (): Promise<{ ok: boolean; text: string }> => {
+        const { baseUrl } = getExtensionConfig();
+        const { key } = await getApiKey();
+        const res = await gateway.checkDiagnostics(baseUrl, key);
+        const badgeText = res.ok
+            ? `OK (${res.latencyMs}ms)`
+            : res.authStatus === 'invalid'
+              ? 'Invalid Key (401)'
+              : res.authStatus === 'balance_depleted'
+                ? 'Low Balance (402)'
+                : `Error (${res.healthHttp || 'net'})`;
+        outputChannel.appendLine(`[Diagnostics] ${res.summary}`);
+        return { ok: res.ok, text: badgeText };
+    };
 
-async function configureProjectFiles(context: vscode.ExtensionContext): Promise<string[]> {
-    const folders = vscode.workspace.workspaceFolders;
-    if (!folders || folders.length === 0) {
-        vscode.window.showWarningMessage('Для применения конфигурации откройте рабочую папку проекта.');
-        return [];
-    }
-
-    const rootPath = folders[0].uri.fsPath;
-    const config = vscode.workspace.getConfiguration('normahub');
-    const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
-    const model = config.get<string>('defaultModel', DEFAULT_MODEL);
-    const fastModel = config.get<string>('fastModel', DEFAULT_FAST_MODEL);
-
-    const files = buildProjectFiles({ baseUrl, model, fastModel });
-
-    const createdFiles: string[] = [];
-    for (const file of files) {
-        const target = path.join(rootPath, file.path);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, file.content, 'utf-8');
-        createdFiles.push(file.path);
-    }
-
-    vscode.window.showInformationMessage(
-        `Создано ${createdFiles.length} конфигурационных файлов. API-ключ в файлы не записан: вставьте его вручную в поля OPENAI_API_KEY / openai-api-key.`
-    );
-    return createdFiles;
-}
-
-function testGatewayPing(callback?: (ms: number, err?: string) => void) {
-    const config = vscode.workspace.getConfiguration('normahub');
-    const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
-    const url = buildModelsUrl(baseUrl);
-    const start = Date.now();
-    let settled = false;
-
-    const finish = (outcome: ReturnType<typeof classifyPing>) => {
-        if (settled) {
+    const configureTools = async (): Promise<void> => {
+        if (!vscode.workspace.isTrusted) {
+            void vscode.window.showWarningMessage(
+                'Workspace is untrusted: trust the workspace before writing tool configuration files.'
+            );
             return;
         }
-        settled = true;
-        if (callback) {
-            if (outcome.ok) {
-                callback(outcome.latencyMs);
-            } else {
-                callback(-1, outcome.error || outcome.message);
+        const folders = vscode.workspace.workspaceFolders;
+        if (!folders || folders.length === 0) {
+            void vscode.window.showErrorMessage('Open a workspace folder before generating configs.');
+            return;
+        }
+        let targetFolder = folders[0];
+        if (folders.length > 1) {
+            const pickedFolder = await vscode.window.showWorkspaceFolderPick({
+                placeHolder: 'Select target workspace folder',
+            });
+            if (!pickedFolder) {
+                return;
             }
-        } else if (outcome.ok) {
-            vscode.window.showInformationMessage(outcome.message);
-        } else {
-            vscode.window.showErrorMessage(outcome.message);
+            targetFolder = pickedFolder;
+        }
+
+        const { baseUrl, defaultModel, fastModel } = getExtensionConfig();
+        const specs = buildIntegrationFiles({ baseUrl, defaultModel, fastModel });
+        const picked = await vscode.window.showQuickPick(
+            specs.map((spec) => ({
+                label: spec.label,
+                description: spec.description,
+                detail: spec.secretSafeNote,
+                spec,
+            })),
+            {
+                canPickMany: true,
+                title: 'Select AI tools to configure (no plaintext secrets written)',
+            }
+        );
+        if (!picked || picked.length === 0) {
+            return;
+        }
+
+        const written: string[] = [];
+        for (const item of picked) {
+            const parts = item.spec.relativePath.split('/');
+            const fileUri = vscode.Uri.joinPath(targetFolder.uri, ...parts);
+
+            let exists = false;
+            try {
+                await vscode.workspace.fs.stat(fileUri);
+                exists = true;
+            } catch {
+                exists = false;
+            }
+
+            if (exists) {
+                const choice = await vscode.window.showWarningMessage(
+                    `Overwrite existing ${item.spec.relativePath}?`,
+                    { modal: true },
+                    'Overwrite',
+                    'Skip'
+                );
+                if (choice !== 'Overwrite') {
+                    continue;
+                }
+            }
+
+            if (parts.length > 1) {
+                const dirUri = vscode.Uri.joinPath(targetFolder.uri, ...parts.slice(0, -1));
+                await vscode.workspace.fs.createDirectory(dirUri);
+            }
+            await vscode.workspace.fs.writeFile(
+                fileUri,
+                Buffer.from(item.spec.content, 'utf8')
+            );
+            written.push(item.spec.relativePath);
+        }
+
+        if (written.length > 0) {
+            void vscode.window.showInformationMessage(
+                `NormaHub: updated ${written.join(', ')} (secret-safe templates).`
+            );
         }
     };
 
-    const req = https.get(url, (res) => {
-        const latency = Date.now() - start;
-        res.resume();
-        // A non-2xx response is NOT a successful ping anymore.
-        finish(classifyPing({ latencyMs: latency, statusCode: res.statusCode }));
-    });
+    const openIdeGuide = async (): Promise<void> => {
+        const doc = await vscode.workspace.openTextDocument({
+            content: buildIdeGuideMarkdown(getExtensionConfig()),
+            language: 'markdown',
+        });
+        await vscode.window.showTextDocument(doc);
+    };
 
-    req.on('error', (err) => {
-        finish(classifyPing({ error: err.message }));
-    });
-
-    req.setTimeout(5000, () => {
-        req.destroy();
-        finish(classifyPing({ error: 'Таймаут соединения (5с)' }));
-    });
-}
-
-async function handleCodeAction(context: vscode.ExtensionContext, mode: 'explain' | 'test') {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-        vscode.window.showWarningMessage('Откройте файл с кодом и выделите фрагмент.');
-        return;
-    }
-
-    const selection = editor.document.getText(editor.selection);
-    if (!selection.trim()) {
-        vscode.window.showWarningMessage('Выделите участок кода для отправки в модель.');
-        return;
-    }
-
-    const apiKey = await getApiKey(context);
-    if (!apiKey) {
-        vscode.window.showErrorMessage('API-ключ не задан. Укажите ключ в боковой панели NormaHub.');
-        return;
-    }
-
-    const config = vscode.workspace.getConfiguration('normahub');
-    const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
-    const model = config.get<string>('defaultModel', DEFAULT_MODEL);
-
-    const prompt = mode === 'explain'
-        ? `Проведи инженерный разбор следующего фрагмента кода. Укажи назначение, потенциальные риски, граничные условия и способы оптимизации:\n\n\`\`\`\n${selection}\n\`\`\``
-        : `Напиши исчерпывающий набор unit-тестов для следующего кода (используй pytest для Python или vitest/jest для TS/JS). Покрой граничные условия и негативные сценарии:\n\n\`\`\`\n${selection}\n\`\`\``;
-
-    await vscode.window.withProgress(
-        {
-            location: vscode.ProgressLocation.Notification,
-            title: mode === 'explain' ? `NormaHub: Анализ кода (${model})...` : `NormaHub: Генерация тестов (${model})...`,
-            cancellable: false
+    const sidebarProvider = new NormaHubSidebarProvider({
+        extensionUri: context.extensionUri,
+        catalogService,
+        gateway,
+        getBaseUrl: () => getExtensionConfig().baseUrl,
+        getApiKey,
+        saveApiKey: async (key) => {
+            await context.secrets.store(SECRET_STORAGE_KEY, key);
         },
-        async () => {
-            try {
-                const response = await callNormaHubCompletion(baseUrl, apiKey, model, prompt);
-                const doc = await vscode.workspace.openTextDocument({
-                    content: response,
-                    language: 'markdown'
-                });
-                await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside });
-            } catch (err: any) {
-                vscode.window.showErrorMessage(`Ошибка выполнения запроса: ${err.message}`);
-            }
-        }
-    );
-}
-
-function callNormaHubCompletion(baseUrl: string, apiKey: string, model: string, prompt: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const url = new URL(buildChatCompletionsUrl(baseUrl));
-        const body = JSON.stringify({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.2
-        });
-
-        const req = https.request(
-            url,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`,
-                    'Content-Length': Buffer.byteLength(body)
-                },
-                timeout: 30000
-            },
-            (res) => {
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    if (isSuccessStatus(res.statusCode)) {
-                        try {
-                            const parsed = JSON.parse(data);
-                            resolve(extractCompletionText(parsed));
-                        } catch (e: any) {
-                            reject(new Error(`Ошибка парсинга ответа: ${e.message}`));
-                        }
-                    } else {
-                        reject(new Error(parseHttpError(res.statusCode || 0, data)));
-                    }
-                });
-            }
-        );
-
-        req.on('error', (err) => reject(err));
-        req.on('timeout', () => {
-            req.destroy();
-            reject(new Error('Таймаут запроса к шлюзу (30с)'));
-        });
-
-        req.write(body);
-        req.end();
+        clearApiKey: async () => {
+            await context.secrets.delete(SECRET_STORAGE_KEY);
+        },
+        setDefaultModel: async (model) => {
+            await vscode.workspace
+                .getConfiguration('normahub')
+                .update('defaultModel', model, vscode.ConfigurationTarget.Global);
+        },
+        getModelsConfig: () => {
+            const { defaultModel, fastModel } = getExtensionConfig();
+            return { defaultModel, fastModel };
+        },
+        runDiagnostics,
+        openConfigureTools: configureTools,
+        openIdeGuide,
+        openDocs: () => {
+            void vscode.env.openExternal(vscode.Uri.parse(DOCS_URL));
+        },
+        openDashboard: () => {
+            void vscode.env.openExternal(vscode.Uri.parse(DASHBOARD_URL));
+        },
     });
-}
+    activeSidebar = sidebarProvider;
 
-class NormaHubSidebarProvider implements vscode.WebviewViewProvider {
-    private _view?: vscode.WebviewView;
-
-    constructor(private readonly _context: vscode.ExtensionContext) {}
-
-    public async resolveWebviewView(
-        webviewView: vscode.WebviewView,
-        _context: vscode.WebviewViewResolveContext,
-        _token: vscode.CancellationToken
-    ) {
-        this._view = webviewView;
-        webviewView.webview.options = {
-            enableScripts: true,
-            localResourceRoots: [this._context.extensionUri]
-        };
-
-        const updateContent = async () => {
-            const apiKey = await getApiKey(this._context);
-            webviewView.webview.html = this._getHtmlForWebview(apiKey);
-        };
-
-        await updateContent();
-
-        webviewView.webview.onDidReceiveMessage(async (data) => {
-            switch (data.type) {
-                case 'saveKey':
-                    if (data.value) {
-                        await this._context.secrets.store(SECRET_KEY_NAME, data.value.trim());
-                        vscode.window.showInformationMessage('API-ключ сохранен в защищенном хранилище (SecretStorage).');
-                    } else {
-                        await this._context.secrets.delete(SECRET_KEY_NAME);
-                        vscode.window.showInformationMessage('API-ключ удален.');
-                    }
-                    await updateContent();
-                    break;
-                case 'changeModel':
-                    const config = vscode.workspace.getConfiguration('normahub');
-                    await config.update('defaultModel', data.value, vscode.ConfigurationTarget.Global);
-                    updateStatusBar();
-                    await updateContent();
-                    break;
-                case 'configureProject':
-                    const files = await configureProjectFiles(this._context);
-                    webviewView.webview.postMessage({ type: 'configDone', files });
-                    break;
-                case 'testPing':
-                    testGatewayPing((ms, err) => {
-                        webviewView.webview.postMessage({
-                            type: 'pingResult',
-                            latency: ms,
-                            error: err
-                        });
-                    });
-                    break;
-                case 'openBilling':
-                    vscode.env.openExternal(vscode.Uri.parse('https://normahub.cc'));
-                    break;
-                case 'runPlayground':
-                    await this._handlePlaygroundRequest(data.prompt, data.model);
-                    break;
+    const runSelectionCommand = async (mode: 'explain' | 'tests'): Promise<void> => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || editor.selection.isEmpty) {
+            void vscode.window.showWarningMessage('Select code in the active editor first.');
+            return;
+        }
+        const { key } = await getApiKey();
+        if (!key) {
+            const choice = await vscode.window.showErrorMessage(
+                'NormaHub API key is not configured.',
+                'Configure Key'
+            );
+            if (choice === 'Configure Key') {
+                await promptAndStoreApiKey();
             }
-        });
-    }
-
-    private async _handlePlaygroundRequest(prompt: string, model: string) {
-        if (!this._view) { return; }
-        const apiKey = await getApiKey(this._context);
-        if (!apiKey) {
-            this._view.webview.postMessage({ type: 'playgroundError', error: 'API-ключ не задан. Укажите ключ во вкладке Настройка.' });
             return;
         }
 
-        const config = vscode.workspace.getConfiguration('normahub');
-        const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
+        const selectedCode = editor.document.getText(editor.selection);
+        const lang = editor.document.languageId || 'text';
+        const { baseUrl, defaultModel } = getExtensionConfig();
 
-        const startTime = Date.now();
-        let firstTokenTime = 0;
+        const systemPrompt =
+            mode === 'explain'
+                ? 'You are a principal software engineer. Explain architecture, behavior, edge cases, and potential risks clearly.'
+                : 'You are a senior QA engineer. Write idiomatic, edge-case-complete unit tests for the snippet below.';
+        const userPrompt =
+            mode === 'explain'
+                ? `Explain this ${lang} code:\n\`\`\`${lang}\n${selectedCode}\n\`\`\``
+                : `Write unit tests for this ${lang} code:\n\`\`\`${lang}\n${selectedCode}\n\`\`\``;
 
-        try {
-            const url = new URL(buildChatCompletionsUrl(baseUrl));
-            const body = JSON.stringify({
-                model: model || DEFAULT_FAST_MODEL,
-                messages: [{ role: 'user', content: prompt }],
-                stream: true
-            });
-
-            const req = https.request(
-                url,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${apiKey}`,
-                        'Content-Length': Buffer.byteLength(body)
-                    },
-                    timeout: 25000
-                },
-                (res) => {
-                    if (!isSuccessStatus(res.statusCode)) {
-                        let errBody = '';
-                        res.on('data', d => { errBody += d; });
-                        res.on('end', () => {
-                            this._view?.webview.postMessage({ type: 'playgroundError', error: parseHttpError(res.statusCode || 0, errBody) });
-                        });
-                        return;
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `NormaHub (${defaultModel}): ${mode === 'explain' ? 'Explaining' : 'Generating tests'}...`,
+                cancellable: true,
+            },
+            async (_progress, token) => {
+                const ctrl = new AbortController();
+                activeActionControllers.add(ctrl);
+                const sub = token.onCancellationRequested(() => ctrl.abort());
+                try {
+                    const res = await gateway.streamCompletion(
+                        {
+                            model: defaultModel,
+                            baseUrl,
+                            apiKey: key,
+                            messages: [
+                                { role: 'system', content: systemPrompt },
+                                { role: 'user', content: userPrompt },
+                            ],
+                        },
+                        {},
+                        ctrl.signal
+                    );
+                    const doc = await vscode.workspace.openTextDocument({
+                        content: res.text,
+                        language: 'markdown',
+                    });
+                    await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+                } catch (err) {
+                    if (!ctrl.signal.aborted) {
+                        void vscode.window.showErrorMessage(
+                            `NormaHub error: ${err instanceof Error ? err.message : String(err)}`
+                        );
                     }
-
-                    const parser = createSseParser((text) => {
-                        if (!firstTokenTime) {
-                            firstTokenTime = Date.now() - startTime;
-                            this._view?.webview.postMessage({ type: 'playgroundTtft', ttft: firstTokenTime });
-                        }
-                        this._view?.webview.postMessage({ type: 'playgroundChunk', text });
-                    });
-
-                    // Decode as UTF-8 across chunks so multi-byte characters split
-                    // between TCP packets are not corrupted.
-                    res.setEncoding('utf8');
-                    res.on('data', (chunk: string) => parser.push(chunk));
-
-                    res.on('end', () => {
-                        parser.flush();
-                        const totalTime = Date.now() - startTime;
-                        this._view?.webview.postMessage({ type: 'playgroundDone', totalTime, ttft: firstTokenTime || totalTime });
-                    });
+                } finally {
+                    sub.dispose();
+                    activeActionControllers.delete(ctrl);
                 }
-            );
-
-            req.on('error', (err) => {
-                this._view?.webview.postMessage({ type: 'playgroundError', error: err.message });
-            });
-
-            req.write(body);
-            req.end();
-        } catch (err: any) {
-            this._view.webview.postMessage({ type: 'playgroundError', error: err.message });
-        }
-    }
-
-    private _getHtmlForWebview(apiKey: string): string {
-        const config = vscode.workspace.getConfiguration('normahub');
-        const currentModel = config.get<string>('defaultModel', DEFAULT_MODEL);
-        const baseUrl = config.get<string>('baseUrl', DEFAULT_BASE_URL);
-        const maskedKey = maskApiKey(apiKey);
-
-        return `<!DOCTYPE html>
-<html lang="ru">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NormaHub Gateway</title>
-    <style>
-        :root {
-            --nh-accent: #2563eb;
-            --nh-success: #16a34a;
-            --nh-danger: #dc2626;
-            --nh-surface: var(--vscode-editor-background);
-            --nh-border: var(--vscode-widget-border, #333333);
-        }
-        body {
-            font-family: var(--vscode-font-family);
-            font-size: var(--vscode-font-size);
-            color: var(--vscode-foreground);
-            background-color: var(--vscode-sideBar-background);
-            padding: 10px;
-            margin: 0;
-            line-height: 1.4;
-        }
-        .header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 1px solid var(--nh-border);
-            padding-bottom: 8px;
-            margin-bottom: 10px;
-        }
-        .title {
-            font-weight: 600;
-            font-size: 12px;
-            letter-spacing: 0.5px;
-            text-transform: uppercase;
-        }
-        .badge {
-            font-size: 10px;
-            color: #4ade80;
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-        .tabs {
-            display: flex;
-            border-bottom: 1px solid var(--nh-border);
-            margin-bottom: 10px;
-            gap: 4px;
-        }
-        .tab {
-            font-size: 11px;
-            padding: 4px 8px;
-            cursor: pointer;
-            border-bottom: 2px solid transparent;
-            color: var(--vscode-descriptionForeground);
-            user-select: none;
-        }
-        .tab.active {
-            color: var(--vscode-foreground);
-            border-bottom-color: var(--vscode-activityBar-activeBorder, #007acc);
-            font-weight: 600;
-        }
-        .tab-panel {
-            display: none;
-        }
-        .tab-panel.active {
-            display: block;
-        }
-        .card {
-            background-color: var(--nh-surface);
-            border: 1px solid var(--nh-border);
-            border-radius: 4px;
-            padding: 10px;
-            margin-bottom: 10px;
-        }
-        .card-title {
-            font-size: 11px;
-            font-weight: 600;
-            color: var(--vscode-descriptionForeground);
-            text-transform: uppercase;
-            margin-bottom: 6px;
-        }
-        input[type="text"], input[type="password"], select, textarea {
-            width: 100%;
-            box-sizing: border-box;
-            background-color: var(--vscode-input-background);
-            color: var(--vscode-input-foreground);
-            border: 1px solid var(--vscode-input-border, #444);
-            padding: 5px 8px;
-            border-radius: 2px;
-            font-size: 12px;
-            outline: none;
-            font-family: inherit;
-        }
-        textarea {
-            resize: vertical;
-            min-height: 50px;
-            font-family: var(--vscode-editor-font-family, monospace);
-        }
-        button {
-            background-color: var(--vscode-button-background);
-            color: var(--vscode-button-foreground);
-            border: none;
-            padding: 6px 10px;
-            border-radius: 2px;
-            cursor: pointer;
-            font-size: 12px;
-            width: 100%;
-            margin-top: 6px;
-            font-weight: 500;
-        }
-        button:hover {
-            background-color: var(--vscode-button-hoverBackground);
-        }
-        button.secondary {
-            background-color: var(--vscode-button-secondaryBackground);
-            color: var(--vscode-button-secondaryForeground);
-        }
-        button.secondary:hover {
-            background-color: var(--vscode-button-secondaryHoverBackground);
-        }
-        .code-output {
-            background-color: var(--vscode-editor-background);
-            border: 1px solid var(--nh-border);
-            border-radius: 2px;
-            padding: 8px;
-            font-family: var(--vscode-editor-font-family, monospace);
-            font-size: 11px;
-            white-space: pre-wrap;
-            max-height: 180px;
-            overflow-y: auto;
-            margin-top: 6px;
-        }
-        .metric-row {
-            display: flex;
-            justify-content: space-between;
-            font-size: 11px;
-            color: var(--vscode-descriptionForeground);
-            margin-top: 4px;
-        }
-    </style>
-</head>
-<body>
-    <div class="header">
-        <div class="title">NormaHub AI Gateway</div>
-        <div class="badge" id="netStatus">● Прямой канал RU</div>
-    </div>
-
-    <div class="tabs">
-        <div class="tab active" data-tab="configTab">Проект</div>
-        <div class="tab" data-tab="playgroundTab">Плейграунд</div>
-        <div class="tab" data-tab="diagTab">Шлюз</div>
-    </div>
-
-    <!-- TAB 1: CONFIGURATION -->
-    <div class="tab-panel active" id="configTab">
-        <div class="card">
-            <div class="card-title">Авторизация</div>
-            <div style="font-size: 11px; color: var(--vscode-descriptionForeground); margin-bottom: 4px;">
-                Ключ: <code>${maskedKey}</code>
-            </div>
-            <input type="password" id="apiKeyInput" placeholder="nr_hub_..." />
-            <button id="saveKeyBtn">Сохранить в SecretStorage</button>
-            <button class="secondary" id="billingBtn">Пополнить баланс (СБП)</button>
-        </div>
-
-        <div class="card">
-            <div class="card-title">Активная модель</div>
-            <select id="modelSelect">
-                <option value="claude-sonnet-5-5" ${currentModel === 'claude-sonnet-5-5' ? 'selected' : ''}>Claude Sonnet 5.5 (Код / Архитектура)</option>
-                <option value="gpt-6-astra" ${currentModel === 'gpt-6-astra' ? 'selected' : ''}>GPT-6 Astra (Сложная логика)</option>
-                <option value="deepseek-v4.1-flash" ${currentModel === 'deepseek-v4.1-flash' ? 'selected' : ''}>DeepSeek v4.1 Flash (Автокомплит)</option>
-                <option value="claude-opus-5" ${currentModel === 'claude-opus-5' ? 'selected' : ''}>Claude Opus 5 (Рефакторинг)</option>
-            </select>
-        </div>
-
-        <div class="card">
-            <div class="card-title">Конфигурация проекта в 1 клик</div>
-            <div style="font-size: 11px; color: var(--vscode-descriptionForeground); margin-bottom: 6px;">
-                Генерирует файлы для Cursor (.cursorrules, .cursor/rules), Windsurf, Aider и Cline.
-            </div>
-            <button id="configProjBtn">Сгенерировать конфиги</button>
-            <div id="configStatus" style="font-size: 11px; color: #4ade80; margin-top: 4px;"></div>
-        </div>
-    </div>
-
-    <!-- TAB 2: PLAYGROUND -->
-    <div class="tab-panel" id="playgroundTab">
-        <div class="card">
-            <div class="card-title">Тестовый запрос к шлюзу</div>
-            <textarea id="promptInput" placeholder="Введите промпт для теста (например: Напиши quicksort на Python с типами)..."></textarea>
-            <select id="playgroundModel" style="margin-top: 6px;">
-                <option value="deepseek-v4.1-flash">DeepSeek v4.1 Flash (Быстрый)</option>
-                <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (Инженерный)</option>
-                <option value="gpt-6-astra">GPT-6 Astra (Логика)</option>
-            </select>
-            <button id="runPlaygroundBtn">Отправить запрос</button>
-            <div class="metric-row">
-                <span id="ttftMetric">TTFT: --</span>
-                <span id="totalTimeMetric">Время: --</span>
-            </div>
-            <div class="code-output" id="playgroundOutput" style="display: none;"></div>
-        </div>
-    </div>
-
-    <!-- TAB 3: DIAGNOSTICS -->
-    <div class="tab-panel" id="diagTab">
-        <div class="card">
-            <div class="card-title">Сетевая диагностика</div>
-            <button class="secondary" id="pingBtn">Замерить сетевой отклик</button>
-            <div class="metric-row" style="margin-top: 6px;">
-                <span>Эндпоинт:</span>
-                <code>${baseUrl}</code>
-            </div>
-            <div class="metric-row">
-                <span>Задержка:</span>
-                <span id="pingOutput" style="font-weight: 600;">Не замерялась</span>
-            </div>
-        </div>
-
-        <div class="card">
-            <div class="card-title">Документация и SDK</div>
-            <div style="font-size: 11px; color: var(--vscode-descriptionForeground); margin-bottom: 6px;">
-                Официальный каталог моделей, тарифы и документация API.
-            </div>
-            <button class="secondary" id="docsBtn">Открыть документацию</button>
-        </div>
-    </div>
-
-    <script>
-        const vscode = acquireVsCodeApi();
-
-        // Tabs logic
-        document.querySelectorAll('.tab').forEach(tab => {
-            tab.addEventListener('click', () => {
-                document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-                document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-                tab.classList.add('active');
-                const targetId = tab.getAttribute('data-tab');
-                document.getElementById(targetId).classList.add('active');
-            });
-        });
-
-        // Config actions
-        document.getElementById('saveKeyBtn').addEventListener('click', () => {
-            const val = document.getElementById('apiKeyInput').value;
-            vscode.postMessage({ type: 'saveKey', value: val });
-        });
-
-        document.getElementById('billingBtn').addEventListener('click', () => {
-            vscode.postMessage({ type: 'openBilling' });
-        });
-
-        document.getElementById('modelSelect').addEventListener('change', (e) => {
-            vscode.postMessage({ type: 'changeModel', value: e.target.value });
-        });
-
-        document.getElementById('configProjBtn').addEventListener('click', () => {
-            vscode.postMessage({ type: 'configureProject' });
-        });
-
-        // Diagnostics
-        document.getElementById('pingBtn').addEventListener('click', () => {
-            const out = document.getElementById('pingOutput');
-            out.textContent = 'Замер...';
-            vscode.postMessage({ type: 'testPing' });
-        });
-
-        document.getElementById('docsBtn').addEventListener('click', () => {
-            vscode.postMessage({ type: 'openBilling' });
-        });
-
-        // Playground
-        const runBtn = document.getElementById('runPlaygroundBtn');
-        const promptInput = document.getElementById('promptInput');
-        const playgroundOutput = document.getElementById('playgroundOutput');
-        const ttftMetric = document.getElementById('ttftMetric');
-        const totalTimeMetric = document.getElementById('totalTimeMetric');
-
-        runBtn.addEventListener('click', () => {
-            const prompt = promptInput.value.trim();
-            if (!prompt) return;
-
-            playgroundOutput.style.display = 'block';
-            playgroundOutput.textContent = 'Подключение к шлюзу...\\n';
-            ttftMetric.textContent = 'TTFT: замер...';
-            totalTimeMetric.textContent = 'Время: замер...';
-            runBtn.disabled = true;
-
-            const selectedModel = document.getElementById('playgroundModel').value;
-            vscode.postMessage({
-                type: 'runPlayground',
-                prompt: prompt,
-                model: selectedModel
-            });
-        });
-
-        window.addEventListener('message', event => {
-            const msg = event.data;
-            if (msg.type === 'pingResult') {
-                const out = document.getElementById('pingOutput');
-                if (msg.latency >= 0) {
-                    out.textContent = msg.latency + ' мс (Прямой RU)';
-                    out.style.color = '#4ade80';
-                } else {
-                    out.textContent = 'Ошибка: ' + (msg.error || 'таймаут');
-                    out.style.color = '#f87171';
-                }
-            } else if (msg.type === 'configDone') {
-                const status = document.getElementById('configStatus');
-                status.textContent = 'Создано ' + (msg.files ? msg.files.length : 0) + ' файлов (.cursorrules, .windsurfrules, .aider...)';
-            } else if (msg.type === 'playgroundTtft') {
-                ttftMetric.textContent = 'TTFT: ' + msg.ttft + ' мс';
-            } else if (msg.type === 'playgroundChunk') {
-                if (playgroundOutput.textContent === 'Подключение к шлюзу...\\n') {
-                    playgroundOutput.textContent = '';
-                }
-                playgroundOutput.textContent += msg.text;
-                playgroundOutput.scrollTop = playgroundOutput.scrollHeight;
-            } else if (msg.type === 'playgroundDone') {
-                totalTimeMetric.textContent = 'Время: ' + msg.totalTime + ' мс';
-                runBtn.disabled = false;
-            } else if (msg.type === 'playgroundError') {
-                playgroundOutput.textContent += '\\n[Ошибка]: ' + msg.error;
-                playgroundOutput.style.color = '#f87171';
-                runBtn.disabled = false;
             }
-        });
-    </script>
-</body>
-</html>`;
+        );
+    };
+
+    const disposables: vscode.Disposable[] = [
+        outputChannel,
+        statusBar,
+        lmProvider,
+        vscode.window.registerWebviewViewProvider(NormaHubSidebarProvider.viewType, sidebarProvider),
+        vscode.workspace.onDidChangeConfiguration((ev) => {
+            if (ev.affectsConfiguration('normahub')) {
+                catalogService.clearCache();
+                updateStatusBar();
+                lmProvider.notifyModelsChanged();
+                void sidebarProvider.pushState(false);
+            }
+        }),
+        context.secrets.onDidChange((ev) => {
+            if (ev.key === SECRET_STORAGE_KEY) {
+                lmProvider.notifyModelsChanged();
+                void sidebarProvider.pushState(false);
+            }
+        }),
+        vscode.commands.registerCommand('normahub.manage', async () => {
+            const action = await vscode.window.showQuickPick(
+                [
+                    { label: 'Set / Update API Key (SecretStorage)', id: 'set' },
+                    { label: 'Clear Stored API Key', id: 'clear' },
+                    { label: 'Run Gateway Diagnostics', id: 'diag' },
+                    { label: 'Open Documentation', id: 'docs' },
+                ],
+                { title: 'Manage NormaHub AI Gateway' }
+            );
+            if (!action) return;
+            if (action.id === 'set') {
+                await promptAndStoreApiKey();
+            } else if (action.id === 'clear') {
+                await context.secrets.delete(SECRET_STORAGE_KEY);
+                void vscode.window.showInformationMessage('NormaHub stored key cleared.');
+            } else if (action.id === 'diag') {
+                await vscode.commands.executeCommand('normahub.testConnection');
+            } else if (action.id === 'docs') {
+                void vscode.env.openExternal(vscode.Uri.parse(DOCS_URL));
+            }
+        }),
+        vscode.commands.registerCommand('normahub.configureTools', configureTools),
+        vscode.commands.registerCommand('normahub.switchModel', async () => {
+            const validated = validateBaseUrl(getExtensionConfig().baseUrl);
+            const catalog = await catalogService.load(validated.origin);
+            const selected = await vscode.window.showQuickPick(
+                catalog.models.map((m) => ({
+                    label: m.displayName,
+                    description: m.id,
+                    detail: `${m.vendor} • ${m.protocol} • ctx ${Math.round(m.contextWindow / 1000)}K`,
+                    id: m.id,
+                })),
+                { placeHolder: `Select active NormaHub model (${catalog.models.length} available)` }
+            );
+            if (!selected) return;
+            await vscode.workspace
+                .getConfiguration('normahub')
+                .update('defaultModel', selected.id, vscode.ConfigurationTarget.Global);
+            void vscode.window.showInformationMessage(`NormaHub active model: ${selected.id}`);
+        }),
+        vscode.commands.registerCommand('normahub.testConnection', async () => {
+            const res = await runDiagnostics();
+            sidebarProvider.setDiagnosticsResult(res.ok, res.text);
+            if (res.ok) {
+                void vscode.window.showInformationMessage(`NormaHub: ${res.text}`);
+            } else {
+                void vscode.window.showWarningMessage(`NormaHub: ${res.text}`);
+            }
+        }),
+        vscode.commands.registerCommand('normahub.openDocs', () => {
+            void vscode.env.openExternal(vscode.Uri.parse(DOCS_URL));
+        }),
+        vscode.commands.registerCommand('normahub.openDashboard', () => {
+            void vscode.env.openExternal(vscode.Uri.parse(DASHBOARD_URL));
+        }),
+        vscode.commands.registerCommand('normahub.explainSelection', () => runSelectionCommand('explain')),
+        vscode.commands.registerCommand('normahub.generateTests', () => runSelectionCommand('tests')),
+    ];
+
+    if (typeof vscode.lm?.registerLanguageModelChatProvider === 'function') {
+        disposables.push(vscode.lm.registerLanguageModelChatProvider('normahub', lmProvider));
+    } else {
+        outputChannel.appendLine(
+            '[Warn] vscode.lm.registerLanguageModelChatProvider unavailable on this host; Sidebar/Commands active.'
+        );
     }
+
+    context.subscriptions.push(...disposables);
+}
+
+export function deactivate(): void {
+    activeSidebar?.cancelAllStreams();
+    for (const ctrl of activeActionControllers) {
+        ctrl.abort();
+    }
+    activeActionControllers.clear();
+    activeGateway = undefined;
+    activeSidebar = undefined;
+    void activeGateway;
 }
