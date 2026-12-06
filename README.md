@@ -70,12 +70,17 @@
 
 ## Быстрый старт
 
-1. Установите `normahub.normahub-ai-gateway` из **VS Code Marketplace** /
-   **Open VSX** или локально из релизного `.vsix`:
+1. Скачайте `normahub-ai-gateway-2.0.0.vsix` со страницы
+   [GitHub Releases (`v2.0.0`)](https://github.com/normahubcc/normahub-vscode-extension/releases/tag/v2.0.0)
+   и установите локально (или через **Extensions: Install from VSIX...**):
 
    ```bash
    code --install-extension normahub-ai-gateway-2.0.0.vsix
    ```
+
+   _(На [Open VSX](https://open-vsx.org/extension/normahub/normahub-ai-gateway)
+   `normahub.normahub-ai-gateway` сейчас на версии `1.1.0` до обновления PAT
+   публикации.)_
 
 2. Откройте панель **Norma** в Activity Bar (или Copilot Chat ->
    **Manage Models -> Norma AI Gateway**) и сохраните API-ключ из
