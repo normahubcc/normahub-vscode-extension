@@ -23,6 +23,10 @@
 `Qwen 3.8`) в **VS Code Chat (BYOK)**, Agent Mode, Tool Calling и боковую панель
 отладки.
 
+## Демо за 16 секунд
+
+![Norma AI Gateway interactive IDE demo](https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/demo.gif)
+
 ## Интерфейс (Dark+ и Light+)
 
 <picture>
