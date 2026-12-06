@@ -1,6 +1,6 @@
 {
   "name": "normahub-ai-gateway",
-  "displayName": "NormaHub AI Gateway",
+  "displayName": "Norma AI Gateway",
   "description": "%extension.description%",
   "version": "2.0.0",
   "publisher": "normahub",
@@ -58,7 +58,7 @@
     "languageModelChatProviders": [
       {
         "vendor": "normahub",
-        "displayName": "NormaHub AI Gateway",
+        "displayName": "Norma AI Gateway",
         "managementCommand": "normahub.manage"
       }
     ],
@@ -66,7 +66,7 @@
       "activitybar": [
         {
           "id": "normahub-sidebar",
-          "title": "NormaHub",
+          "title": "Norma",
           "icon": "media/normahub-icon.svg"
         }
       ]
@@ -76,7 +76,7 @@
         {
           "type": "webview",
           "id": "normahub.controlView",
-          "name": "NormaHub Gateway"
+          "name": "Norma Gateway"
         }
       ]
     },
@@ -129,7 +129,7 @@
       ]
     },
     "configuration": {
-      "title": "NormaHub AI Gateway",
+      "title": "Norma AI Gateway",
       "properties": {
         "normahub.baseUrl": {
           "type": "string",

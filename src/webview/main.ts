@@ -58,6 +58,7 @@ const modelSearchInput = document.getElementById('modelSearchInput') as HTMLInpu
 const vendorChips = document.getElementById('vendorChips') as HTMLDivElement | null;
 const modelsList = document.getElementById('modelsList') as HTMLDivElement | null;
 const modelsCountPill = document.getElementById('modelsCountPill') as HTMLSpanElement | null;
+const onboardingCard = document.getElementById('onboardingCard') as HTMLDivElement | null;
 const setupOpenAiUrl = document.getElementById('setupOpenAiUrl') as HTMLElement | null;
 const setupAnthropicUrl = document.getElementById('setupAnthropicUrl') as HTMLElement | null;
 const setupModelVal = document.getElementById('setupModelVal') as HTMLElement | null;
@@ -422,9 +423,20 @@ function renderModelsCatalog(): void {
     }
 
     for (const m of filtered) {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = `nh-model-row${m.id === latestDefaultModel ? ' is-default' : ''}`;
+        const isDefault = m.id === latestDefaultModel;
+        const row = document.createElement('div');
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
+        row.setAttribute('aria-label', `Try ${m.id} in Playground`);
+        row.className = `nh-model-row${isDefault ? ' is-default' : ''}`;
+
+        const openInPlayground = (): void => {
+            uiState.playModel = m.id;
+            playModelSelect.value = m.id;
+            saveUiState();
+            setActiveTab('playground');
+            promptInput.focus();
+        };
 
         const top = document.createElement('div');
         top.className = 'nh-model-top';
@@ -433,12 +445,33 @@ function renderModelsCatalog(): void {
         idEl.className = 'nh-model-id';
         idEl.textContent = m.id;
 
+        const actionsEl = document.createElement('span');
+        actionsEl.className = 'nh-model-actions';
+
+        if (isDefault) {
+            const defPill = document.createElement('span');
+            defPill.className = 'nh-default-pill';
+            defPill.textContent = 'Default';
+            actionsEl.appendChild(defPill);
+        }
+
         const protoEl = document.createElement('span');
         protoEl.className = 'nh-pill-mono';
         protoEl.textContent = formatProtocolLabel(m.protocol);
+        actionsEl.appendChild(protoEl);
+
+        const tryBtn = document.createElement('button');
+        tryBtn.type = 'button';
+        tryBtn.className = 'nh-icon-btn nh-try-btn';
+        tryBtn.textContent = 'Try ->';
+        tryBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            openInPlayground();
+        });
+        actionsEl.appendChild(tryBtn);
 
         top.appendChild(idEl);
-        top.appendChild(protoEl);
+        top.appendChild(actionsEl);
 
         const sub = document.createElement('div');
         sub.className = 'nh-model-sub';
@@ -454,12 +487,12 @@ function renderModelsCatalog(): void {
 
         row.appendChild(top);
         row.appendChild(sub);
-        row.addEventListener('click', () => {
-            uiState.playModel = m.id;
-            playModelSelect.value = m.id;
-            saveUiState();
-            setActiveTab('playground');
-            promptInput.focus();
+        row.addEventListener('click', openInPlayground);
+        row.addEventListener('keydown', (event: KeyboardEvent) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                openInPlayground();
+            }
         });
         modelsList.appendChild(row);
     }
@@ -479,6 +512,9 @@ function applyStateSnapshot(rawState: unknown): void {
         state.keySource === 'secretStorage' || state.keySource === 'env' || state.keySource === 'none'
             ? state.keySource
             : 'none';
+    if (onboardingCard) {
+        onboardingCard.classList.toggle('nh-hidden', keySource !== 'none');
+    }
     const models = Array.isArray(state.models)
         ? state.models.filter(
               (m): m is ModelSummary =>
@@ -619,6 +655,14 @@ document.getElementById('docsBtn')?.addEventListener('click', () => {
 
 document.getElementById('dashboardBtn')?.addEventListener('click', () => {
     vscodeApi.postMessage({ type: 'openDashboard' });
+});
+
+document.getElementById('onboardDashboardBtn')?.addEventListener('click', () => {
+    vscodeApi.postMessage({ type: 'openDashboard' });
+});
+
+document.getElementById('onboardFocusKeyBtn')?.addEventListener('click', () => {
+    apiKeyInput.focus();
 });
 
 document.getElementById('configureToolsBtn')?.addEventListener('click', () => {

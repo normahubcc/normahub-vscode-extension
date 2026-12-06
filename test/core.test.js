@@ -154,9 +154,10 @@ test('buildWebviewShellHtml enforces strict CSP and has zero user-controlled int
     assert.match(html, /Content-Security-Policy/);
     assert.match(html, /default-src 'none'/);
     assert.match(html, /script-src 'nonce-abc123nonce'/);
+    assert.match(html, /<title>Norma AI Gateway<\/title>/);
     assert.ok(!html.includes('onerror='));
     assert.ok(!html.includes('https://api.normahub.cc'));
-    for (const reqId of ['panel-overview', 'panel-models', 'panel-playground', 'panel-tools', 'modelSearchInput', 'copyEndpointBtn']) {
+    for (const reqId of ['panel-overview', 'panel-models', 'panel-playground', 'panel-tools', 'onboardingCard', 'modelSearchInput', 'copyEndpointBtn']) {
         assert.ok(html.includes(`id="${reqId}"`), `Missing expected DOM id ${reqId}`);
     }
 });

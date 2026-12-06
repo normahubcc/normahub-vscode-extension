@@ -8,7 +8,7 @@
     srcset="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/hero-light.png"
   >
   <img
-    alt="NormaHub AI Gateway — VS Code, Cursor & Windsurf"
+    alt="Norma AI Gateway — VS Code, Cursor & Windsurf"
     src="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/hero-light.png"
   >
 </picture>
@@ -18,7 +18,7 @@
 [![Docs](https://img.shields.io/badge/docs-normahub.cc%2Fdocs-7B48E8.svg?style=flat-square)](https://normahub.cc/docs)
 
 Официальное расширение для нативного подключения AI-моделей
-[NormaHub](https://normahub.cc) (`Claude Opus 5.5`, `Claude Sonnet 5.5`,
+[Norma](https://normahub.cc) (`Claude Opus 5.5`, `Claude Sonnet 5.5`,
 `GPT-6.2 Sol`, `DeepSeek v4.1 Flash`, `Gemini 4`, `Grok 4.7`, `Kimi K3`,
 `Qwen 3.8`) в **VS Code Chat (BYOK)**, Agent Mode, Tool Calling и боковую панель
 отладки.
@@ -35,7 +35,7 @@
     srcset="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/ui-showcase-light.png"
   >
   <img
-    alt="NormaHub Sidebar UI Showcase"
+    alt="Norma Sidebar UI Showcase"
     src="https://raw.githubusercontent.com/normahubcc/normahub-vscode-extension/main/docs/assets/ui-showcase-light.png"
   >
 </picture>
@@ -52,7 +52,7 @@
 
 ## Возможности `v2.0.0`
 
-- **Нативный Language Model Chat Provider (`vscode.lm`):** модели NormaHub
+- **Нативный Language Model Chat Provider (`vscode.lm`):** модели Norma
   появляются прямо в **Copilot Chat -> Manage Models**, Agent Mode и Inline Chat.
 - **Безопасное хранение ключа:** ключ хранится в `vscode.SecretStorage`
   (OS Keychain) или `NORMAHUB_API_KEY`; `OPENAI_API_KEY` не читается.
@@ -73,8 +73,8 @@
    code --install-extension normahub-ai-gateway-2.0.0.vsix
    ```
 
-2. Откройте панель **NormaHub** в Activity Bar (или Copilot Chat ->
-   **Manage Models -> NormaHub AI Gateway**) и сохраните API-ключ из
+2. Откройте панель **Norma** в Activity Bar (или Copilot Chat ->
+   **Manage Models -> Norma AI Gateway**) и сохраните API-ключ из
    [личного кабинета](https://normahub.cc/dashboard).
 
 ## Безопасность

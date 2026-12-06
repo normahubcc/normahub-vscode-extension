@@ -26,7 +26,7 @@ export function buildWebviewShellHtml(opts: WebviewShellOptions): string {
   <meta http-equiv="Content-Security-Policy" content="${csp}" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${opts.styleUri}" />
-  <title>NormaHub AI Gateway</title>
+  <title>Norma AI Gateway</title>
 </head>
 <body>
   <header class="nh-header">
@@ -52,7 +52,7 @@ export function buildWebviewShellHtml(opts: WebviewShellOptions): string {
           </svg>
         </span>
         <div>
-          <div class="nh-title">NormaHub</div>
+          <div class="nh-title">Norma</div>
           <div class="nh-subtitle">VS Code BYOK · Live Catalog</div>
         </div>
       </div>
@@ -60,7 +60,7 @@ export function buildWebviewShellHtml(opts: WebviewShellOptions): string {
     </div>
   </header>
 
-  <nav class="nh-tabs" role="tablist" aria-label="NormaHub sections">
+  <nav class="nh-tabs" role="tablist" aria-label="Norma sections">
     <button class="nh-tab active" data-tab="overview" role="tab" type="button">Connection</button>
     <button class="nh-tab" data-tab="models" role="tab" type="button">Models</button>
     <button class="nh-tab" data-tab="playground" role="tab" type="button">Playground</button>
@@ -69,6 +69,20 @@ export function buildWebviewShellHtml(opts: WebviewShellOptions): string {
 
   <main class="nh-content">
     <section class="nh-panel active" id="panel-overview">
+      <div class="nh-card nh-onboarding nh-hidden" id="onboardingCard">
+        <div class="nh-section-head">
+          <span class="nh-section-title">Quick Onboarding</span>
+          <span class="nh-pill-mono">2 steps</span>
+        </div>
+        <ol class="nh-onboard-steps">
+          <li>Issue an API key in your <strong>Norma Dashboard</strong> (cards &amp; SBP, no VPN).</li>
+          <li>Paste it below — saved securely in <code>OS SecretStorage</code>.</li>
+        </ol>
+        <div class="nh-row">
+          <button id="onboardDashboardBtn" class="nh-btn nh-btn-primary" type="button">Get API Key</button>
+          <button id="onboardFocusKeyBtn" class="nh-btn" type="button">Enter Key Below</button>
+        </div>
+      </div>
       <div class="nh-card">
         <div class="nh-section-head">
           <span class="nh-section-title">Gateway Status</span>
